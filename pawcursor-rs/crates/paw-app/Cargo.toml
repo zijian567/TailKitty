@@ -1,0 +1,94 @@
+[package]
+name = "paw-app"
+version.workspace = true
+edition.workspace = true
+build = "build.rs"
+
+[dependencies]
+paw-core = { path = "../paw-core" }
+paw-render = { path = "../paw-render" }
+paw-platform = { path = "../paw-platform" }
+paw-audio = { path = "../paw-audio" }
+serde.workspace = true
+serde_json.workspace = true
+global-hotkey = "0.8"
+png = "0.17"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# macOS uses tray-icon + muda (pure AppKit NSMenu; zero Win32 uxtheme dependency).
+# Windows uses our native Shell_NotifyIconW + CreatePopupMenu tray in src/tray.rs to
+# strictly guarantee ZERO undocumented uxtheme.dll ordinals (RFC §1.2 / P1-13)!
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = "0.27"
+muda = "0.22"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+    "block2",
+    "NSArray",
+    "NSDate",
+    "NSDictionary",
+    "NSGeometry",
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSProcessInfo",
+    "NSRunLoop",
+    "NSString",
+    "NSThread",
+] }
+objc2-app-kit = { version = "0.3", features = [
+    "block2",
+    "objc2-core-graphics",
+    "NSAccessibility",
+    "NSAccessibilityProtocols",
+    "NSApplication",
+    "NSButton",
+    "NSColor",
+    "NSColorSpace",
+    "NSControl",
+    "NSEvent",
+    "NSFont",
+    "NSGraphics",
+    "NSImage",
+    "NSImageView",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPopUpButton",
+    "NSResponder",
+    "NSScreen",
+    "NSSlider",
+    "NSText",
+    "NSTextField",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+] }
+objc2-core-graphics = { version = "0.3", features = [
+    "CGColorSpace",
+    "CGDataProvider",
+    "CGDirectDisplay",
+    "CGEvent",
+    "CGEventSource",
+    "CGEventTypes",
+    "CGImage",
+] }
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFData", "CFRunLoop"] }
+block2 = "0.6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

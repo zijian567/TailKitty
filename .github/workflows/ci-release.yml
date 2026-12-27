@@ -1,0 +1,347 @@
+name: PawCursor v2 Dual-OS CI & Release
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-validate:
+    name: macOS Universal Validation (Ad-Hoc Build & Tests)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Verify zero forbidden undocumented API strings
+        run: |
+          set -euo pipefail
+          ! grep -rnE "CGSSessionScreenIsLocked|screenIsLocked|screenIsUnlocked|NSDistributedNotificationCenter" pawcursor-rs/crates/
+      - name: Strict -Dwarnings check (macOS workspace all-targets)
+        working-directory: pawcursor-rs
+        env:
+          RUSTFLAGS: "-Dwarnings"
+        run: cargo check --workspace --all-targets
+      - name: Run workspace unit/integration, paw-render lib, SDF parity & alloc budget tests
+        working-directory: pawcursor-rs
+        run: |
+          set -euo pipefail
+          cargo test -p paw-core -p paw-audio -p paw-platform -p paw-app
+          cargo test -p paw-render --lib
+          cargo test --release -p paw-render --test sdf_golden_parity -- --skip qa_sheets
+          cargo test --release -p paw-render --test alloc_budget -- --nocapture
+      - name: Run vendored cpal non-hardware unit & doc tests
+        working-directory: pawcursor-rs/vendor/cpal-0.18.2
+        run: |
+          set -euo pipefail
+          cargo test --lib -- --skip test_record --skip test_play
+          cargo test --doc
+      - name: Build & verify ad-hoc Universal macOS PawCursor.app
+        env:
+          PAWCURSOR_VERSION: "2.0.0"
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          set -euo pipefail
+          chmod +x scripts/package-macos-universal.sh
+          ./scripts/package-macos-universal.sh
+          lipo -info dist/PawCursor.app/Contents/MacOS/PawCursor | grep -q "arm64"
+          lipo -info dist/PawCursor.app/Contents/MacOS/PawCursor | grep -q "x86_64"
+          codesign --verify --deep --strict --all-architectures --verbose=2 dist/PawCursor.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pawcursor-macos-universal-adhoc
+          path: |
+            dist/PawCursor-macos-universal.zip
+            dist/PawCursor-macos-universal.sha256
+
+  windows-validate:
+    name: Windows x64 Validation (MSVC Build, Tests & Strict PE Audit)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Strict -Dwarnings check (Windows MSVC workspace & vendored cpal)
+        shell: pwsh
+        working-directory: pawcursor-rs
+        env:
+          RUSTFLAGS: "-Dwarnings"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo check --workspace --all-targets
+          cargo check --manifest-path vendor/cpal-0.18.2/Cargo.toml --all-targets
+      - name: Run Windows workspace, paw-render lib, SDF parity, alloc budget & vendored cpal tests
+        shell: pwsh
+        working-directory: pawcursor-rs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test -p paw-core -p paw-audio -p paw-platform -p paw-app
+          cargo test -p paw-render --lib
+          cargo test --release -p paw-render --test sdf_golden_parity -- --skip qa_sheets
+          cargo test --release -p paw-render --test alloc_budget -- --nocapture
+          cargo test --manifest-path vendor/cpal-0.18.2/Cargo.toml --lib -- --skip test_record --skip test_play
+      - name: Build Windows x64 Release binary
+        shell: pwsh
+        working-directory: pawcursor-rs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --release --target x86_64-pc-windows-msvc -p paw-app
+      - name: Authoritative PE RT_MANIFEST (XML DOM) & Import Table Audit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = (Resolve-Path "pawcursor-rs/target/x86_64-pc-windows-msvc/release/paw-app.exe").Path
+          $mt = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\mt.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $mt) { throw "Required Windows SDK mt.exe not found; refusing unverified fallback!" }
+          $tmpManifest = Join-Path $env:RUNNER_TEMP "extracted.manifest"
+          & $mt.FullName -nologo -inputresource:"$exe;#1" -out:$tmpManifest
+          [xml]$doc = Get-Content $tmpManifest -Raw
+          $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+          $ns.AddNamespace("asm", "urn:schemas-microsoft-com:asm.v1")
+          $ns.AddNamespace("asm3", "urn:schemas-microsoft-com:asm.v3")
+          $ns.AddNamespace("ws2", "http://schemas.microsoft.com/SMI/2016/WindowsSettings")
+          $dpiNode = $doc.SelectSingleNode("/asm:assembly/asm3:application/asm3:windowsSettings/ws2:dpiAwareness", $ns)
+          if (-not $dpiNode) {
+            throw "Extracted RT_MANIFEST resource #1 missing canonical /asm:assembly/asm3:application/asm3:windowsSettings/ws2:dpiAwareness node!"
+          }
+          $firstDpiToken = ($dpiNode.InnerText.Trim() -split ',')[0].Trim()
+          if ($firstDpiToken -cne "PerMonitorV2") {
+            throw "Extracted RT_MANIFEST resource #1 dpiAwareness first token must be exactly 'PerMonitorV2' (got '$($dpiNode.InnerText.Trim())')!"
+          }
+          $ccNode = $doc.SelectSingleNode("//asm:dependency//asm:assemblyIdentity[@name='Microsoft.Windows.Common-Controls' and @version='6.0.0.0']", $ns)
+          if (-not $ccNode) {
+            throw "Extracted RT_MANIFEST resource #1 missing Microsoft.Windows.Common-Controls version 6.0.0.0!"
+          }
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dumpbin) { throw "Required MSVC dumpbin.exe not found; refusing unverified import scan!" }
+          $imports = (& $dumpbin.FullName /IMPORTS $exe) -join "`n"
+          if ($imports -match "uxtheme\.dll") { throw "RFC §1.2 violation: uxtheme.dll imported in Windows PE!" }
+          $headers = (& $dumpbin.FullName /HEADERS $exe) -join "`n"
+          if ($headers -notmatch "Windows GUI") { throw "Expected Windows GUI subsystem in Release PE!" }
+          Write-Host "VERIFIED: Authoritative RT_MANIFEST #1 (PerMonitorV2 + Common-Controls 6.0.0.0), Windows GUI subsystem, and zero uxtheme.dll imports!"
+      - name: Package unsigned Windows x64 validation ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path dist/PawCursor-win-x64 | Out-Null
+          Copy-Item "pawcursor-rs/target/x86_64-pc-windows-msvc/release/paw-app.exe" "dist/PawCursor-win-x64/PawCursor.exe"
+          Compress-Archive -Path "dist/PawCursor-win-x64/*" -DestinationPath "dist/PawCursor-windows-x64.zip" -Force
+          $exeHash = (Get-FileHash "dist/PawCursor-win-x64/PawCursor.exe" -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash "dist/PawCursor-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          @("$exeHash  PawCursor.exe", "$zipHash  PawCursor-windows-x64.zip") | Out-File -Encoding ascii "dist/PawCursor-windows-x64.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pawcursor-windows-x64-unsigned
+          path: |
+            dist/PawCursor-windows-x64.zip
+            dist/PawCursor-windows-x64.sha256
+
+  release-macos:
+    name: Formal Release — macOS Universal Signed & Notarized
+    needs: [macos-validate, windows-validate]
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    environment: release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Validate required Developer ID & Notarization secrets
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_P12_PASSWORD: ${{ secrets.APPLE_CERT_P12_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in APPLE_CERT_P12_BASE64 APPLE_CERT_P12_PASSWORD APPLE_SIGNING_IDENTITY APPLE_NOTARY_APPLE_ID APPLE_NOTARY_TEAM_ID APPLE_NOTARY_PASSWORD; do
+            if [[ -z "${!var:-}" || "${!var}" == "-" ]]; then
+              echo "ERROR: Required formal release secret ${var} is missing or invalid!" >&2
+              exit 1
+            fi
+          done
+      - name: Import Developer ID certificate, build, sign, notarize, staple & re-hash
+        env:
+          PAWCURSOR_VERSION: "2.0.0"
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_P12_PASSWORD: ${{ secrets.APPLE_CERT_P12_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/pawcursor-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="${RUNNER_TEMP}/developer_id.p12"
+          cleanup() {
+            rm -f "${CERT_PATH}"
+            security delete-keychain "${KEYCHAIN_PATH}" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          echo "${APPLE_CERT_P12_BASE64}" | base64 --decode > "${CERT_PATH}"
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" -P "${APPLE_CERT_P12_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          security list-keychain -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple: -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+
+          chmod +x scripts/package-macos-universal.sh
+          ./scripts/package-macos-universal.sh
+
+          codesign --verify --deep --strict --all-architectures --verbose=2 dist/PawCursor.app
+          codesign -dvv dist/PawCursor.app 2>&1 | grep -q "TeamIdentifier=${APPLE_NOTARY_TEAM_ID}"
+
+          xcrun notarytool submit dist/PawCursor-macos-universal.zip \
+            --apple-id "${APPLE_NOTARY_APPLE_ID}" \
+            --team-id "${APPLE_NOTARY_TEAM_ID}" \
+            --password "${APPLE_NOTARY_PASSWORD}" \
+            --wait
+          xcrun stapler staple dist/PawCursor.app
+          xcrun stapler validate dist/PawCursor.app
+          spctl --assess --type execute -vv dist/PawCursor.app
+
+          # Rebuild ZIP & regenerate SHA-256 checksums + exact post-staple measurements AFTER stapling!
+          rm -f dist/PawCursor-macos-universal.zip dist/PawCursor-macos-universal.sha256 dist/PawCursor-macos-universal-measurements.txt
+          ditto -c -k --sequesterRsrc --keepParent dist/PawCursor.app dist/PawCursor-macos-universal.zip
+          (
+            cd dist
+            shasum -a 256 "PawCursor.app/Contents/MacOS/PawCursor" "PawCursor-macos-universal.zip" > PawCursor-macos-universal.sha256
+          )
+          python3 - <<'PY' | tee dist/PawCursor-macos-universal-measurements.txt
+          import os, struct
+          def dir_bytes(p):
+              total = 0
+              for root, _, files in os.walk(p):
+                  for fn in files:
+                      fp = os.path.join(root, fn)
+                      if not os.path.islink(fp):
+                          total += os.path.getsize(fp)
+              return total
+          app_dir = "dist/PawCursor.app"
+          uni_path = os.path.join(app_dir, "Contents/MacOS/PawCursor")
+          zip_path = "dist/PawCursor-macos-universal.zip"
+          app_b = dir_bytes(app_dir)
+          uni_b = os.path.getsize(uni_path)
+          zip_b = os.path.getsize(zip_path)
+          print(f"post_staple_app_bundle_bytes:       {app_b} ({app_b / 1048576:.16f} MiB)")
+          print(f"post_staple_universal_binary_bytes: {uni_b} ({uni_b / 1048576:.16f} MiB)")
+          print(f"post_staple_zip_archive_bytes:      {zip_b} ({zip_b / 1048576:.16f} MiB)")
+          with open(uni_path, "rb") as f:
+              magic, nfat = struct.unpack(">II", f.read(8))
+              assert magic == 0xCAFEBABE, f"Expected FAT_MAGIC, got {magic:#x}"
+              names = {0x0100000C: "arm64", 0x01000007: "x86_64"}
+              for _ in range(nfat):
+                  cputype, _, offset, size, _ = struct.unpack(">IIIII", f.read(20))
+                  print(f"post_staple_slice_{names.get(cputype, hex(cputype))}: offset={offset} bytes={size} ({size / 1048576:.16f} MiB)")
+          assert app_b <= 8_000_000, f"RFC F5 final macOS Universal .app exceeds 8 MB (8,000,000 B): {app_b}"
+          PY
+          cat dist/PawCursor-macos-universal.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pawcursor-macos-universal-signed
+          path: |
+            dist/PawCursor-macos-universal.zip
+            dist/PawCursor-macos-universal.sha256
+            dist/PawCursor-macos-universal-measurements.txt
+
+  release-windows:
+    name: Formal Release — Windows x64 Authenticode Signed
+    needs: [macos-validate, windows-validate]
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    environment: release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build, Authenticode-sign, verify & hash Windows x64 Release
+        shell: pwsh
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not $env:WIN_CERT_PFX_BASE64 -or -not $env:WIN_CERT_PASSWORD) {
+            throw "Required formal release secrets WIN_CERT_PFX_BASE64 and WIN_CERT_PASSWORD are missing!"
+          }
+          Push-Location pawcursor-rs
+          cargo build --release --target x86_64-pc-windows-msvc -p paw-app
+          Pop-Location
+          New-Item -ItemType Directory -Force -Path dist/PawCursor-win-x64 | Out-Null
+          $outExe = (Resolve-Path ".").Path + "\dist\PawCursor-win-x64\PawCursor.exe"
+          Copy-Item "pawcursor-rs/target/x86_64-pc-windows-msvc/release/paw-app.exe" $outExe
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found in Windows SDK!" }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_CERT_PFX_BASE64))
+          try {
+            & $signtool.FullName sign /fd SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $outExe
+            & $signtool.FullName verify /pa /v $outExe
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
+          # P1-R2-05 & P2-R2-04: Repeat authoritative PE manifest, import, subsystem & size-gate audit
+          # directly against the FINAL signed PawCursor.exe!
+          $mt = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\mt.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $mt) { throw "Required Windows SDK mt.exe not found in release-windows!" }
+          $tmpManifest = Join-Path $env:RUNNER_TEMP "final_release.manifest"
+          & $mt.FullName -nologo -inputresource:"$outExe;#1" -out:$tmpManifest
+          [xml]$doc = Get-Content $tmpManifest -Raw
+          $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+          $ns.AddNamespace("asm", "urn:schemas-microsoft-com:asm.v1")
+          $ns.AddNamespace("asm3", "urn:schemas-microsoft-com:asm.v3")
+          $ns.AddNamespace("ws2", "http://schemas.microsoft.com/SMI/2016/WindowsSettings")
+          $dpiNode = $doc.SelectSingleNode("/asm:assembly/asm3:application/asm3:windowsSettings/ws2:dpiAwareness", $ns)
+          if (-not $dpiNode) { throw "Final signed PE missing canonical /asm:assembly/asm3:application/asm3:windowsSettings/ws2:dpiAwareness node!" }
+          $firstDpiToken = ($dpiNode.InnerText.Trim() -split ',')[0].Trim()
+          if ($firstDpiToken -cne "PerMonitorV2") { throw "Final signed PE dpiAwareness first token != 'PerMonitorV2'!" }
+          $ccNode = $doc.SelectSingleNode("//asm:dependency//asm:assemblyIdentity[@name='Microsoft.Windows.Common-Controls' and @version='6.0.0.0']", $ns)
+          if (-not $ccNode) { throw "Final signed PE missing Microsoft.Windows.Common-Controls 6.0.0.0!" }
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dumpbin) { throw "Required MSVC dumpbin.exe not found in release-windows!" }
+          $imports = (& $dumpbin.FullName /IMPORTS $outExe) -join "`n"
+          if ($imports -match "uxtheme\.dll") { throw "RFC §1.2 violation: uxtheme.dll imported in final signed PE!" }
+          $headers = (& $dumpbin.FullName /HEADERS $outExe) -join "`n"
+          if ($headers -notmatch "Windows GUI") { throw "Final signed PE is not Windows GUI subsystem!" }
+          $exeBytes = (Get-Item $outExe).Length
+          if ($exeBytes -gt 6000000) { throw "RFC F5 final Windows PE exceeds 6 MB (6,000,000 B): $exeBytes bytes!" }
+          Compress-Archive -Path "dist/PawCursor-win-x64/*" -DestinationPath "dist/PawCursor-windows-x64.zip" -Force
+          $zipBytes = (Get-Item "dist/PawCursor-windows-x64.zip").Length
+          $exeHash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash "dist/PawCursor-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          @("$exeHash  PawCursor.exe", "$zipHash  PawCursor-windows-x64.zip") | Out-File -Encoding ascii "dist/PawCursor-windows-x64.sha256"
+          @(
+            "final_signed_exe_bytes: $exeBytes"
+            "final_signed_zip_bytes: $zipBytes"
+          ) | Out-File -Encoding ascii "dist/PawCursor-windows-x64-measurements.txt"
+          Get-Content "dist/PawCursor-windows-x64-measurements.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pawcursor-windows-x64-signed
+          path: |
+            dist/PawCursor-windows-x64.zip
+            dist/PawCursor-windows-x64.sha256
+            dist/PawCursor-windows-x64-measurements.txt

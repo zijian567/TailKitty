@@ -1,0 +1,10 @@
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/alloc_budget.rs (target/release/deps/alloc_budget-04b38f41d1e0966f)
+
+running 1 test
+[Stage Timing] populate=40.3us | union_contours=16.7us | rim_spans=25.0us | full_black_cat=223.2us | full_orange_tabby=516.9us
+[RFC F1 Alloc Budget (PER-FRAME + BGRA export)] core=0 allocs/0B | sdf=0 allocs/0B | black-cat avg=91.6 max=95 allocs/f (avg=132.2 max=154.7 KiB/f, max_single=20480B) | orange-tabby avg=414.0 max=470 allocs/f (avg=353.2 max=431.3 KiB/f, max_single=40960B) | yarn avg=142.1 max=143 allocs/f (avg=199.1 max=209.2 KiB/f, giant_1152_max=40960B)
+test f1_engine_zero_alloc_and_full_raster_allocation_budget ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+

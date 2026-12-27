@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/paw-core",
+    "crates/paw-render",
+    "crates/paw-platform",
+    "crates/paw-audio",
+    "crates/paw-app",
+]
+exclude = ["vendor/cpal-0.18.2"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+authors = ["xzai"]
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny-skia = "0.11"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[patch.crates-io]
+cpal = { path = "vendor/cpal-0.18.2" }

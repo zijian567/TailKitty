@@ -1,0 +1,158 @@
+{
+  "provenance": {
+    "exe_size_bytes": 4092368,
+    "exe_sha256": "83dd67687a5754664abc1833cb9a003278e4c2f09bfacba3f0e9915f99270efb",
+    "arch": "aarch64",
+    "macho_uuid": "B0B8C35A-7259-369A-BC42-727D73A77F5D"
+  },
+  "total_cycles": 30,
+  "warmup_cycles": 10,
+  "measured_cycles": 20,
+  "activate_app_used": true,
+  "session_state_before": "locked",
+  "session_state_after": "locked",
+  "session_locked_samples": 32,
+  "session_unlocked_samples": 0,
+  "session_unavailable_samples": 0,
+  "all_samples_confirmed_unlocked": false,
+  "control_change_events_total": 105,
+  "exercised_real_controls": true,
+  "exercised_user_perform_close": true,
+  "baseline_mib": 8.250663757324219,
+  "after_cycle_1_mib": 23.92279052734375,
+  "after_warmup_mib": 27.235313415527344,
+  "final_after_close_mib": 27.235313415527344,
+  "steady_delta_mib": 0.0,
+  "steady_kib_per_cycle": 0.0,
+  "delta_from_baseline_mib": 18.984649658203125,
+  "steady_net_rust_allocs": 0,
+  "steady_net_rust_bytes": 0,
+  "live_prefs_handlers_after_close": 0,
+  "passed": true,
+  "samples": [
+    {
+      "cycle": 0,
+      "phys_footprint_mib": 8.250663757324219
+    },
+    {
+      "cycle": 1,
+      "phys_footprint_mib": 23.92279052734375
+    },
+    {
+      "cycle": 2,
+      "phys_footprint_mib": 26.547813415527344
+    },
+    {
+      "cycle": 3,
+      "phys_footprint_mib": 26.750938415527344
+    },
+    {
+      "cycle": 4,
+      "phys_footprint_mib": 26.766563415527344
+    },
+    {
+      "cycle": 5,
+      "phys_footprint_mib": 26.766563415527344
+    },
+    {
+      "cycle": 6,
+      "phys_footprint_mib": 26.844688415527344
+    },
+    {
+      "cycle": 7,
+      "phys_footprint_mib": 26.922813415527344
+    },
+    {
+      "cycle": 8,
+      "phys_footprint_mib": 27.172813415527344
+    },
+    {
+      "cycle": 9,
+      "phys_footprint_mib": 27.204063415527344
+    },
+    {
+      "cycle": 10,
+      "phys_footprint_mib": 27.235313415527344
+    },
+    {
+      "cycle": 11,
+      "phys_footprint_mib": 27.250938415527344
+    },
+    {
+      "cycle": 12,
+      "phys_footprint_mib": 27.329063415527344
+    },
+    {
+      "cycle": 13,
+      "phys_footprint_mib": 27.329063415527344
+    },
+    {
+      "cycle": 14,
+      "phys_footprint_mib": 27.344688415527344
+    },
+    {
+      "cycle": 15,
+      "phys_footprint_mib": 27.360313415527344
+    },
+    {
+      "cycle": 16,
+      "phys_footprint_mib": 27.360313415527344
+    },
+    {
+      "cycle": 17,
+      "phys_footprint_mib": 27.360313415527344
+    },
+    {
+      "cycle": 18,
+      "phys_footprint_mib": 27.360313415527344
+    },
+    {
+      "cycle": 19,
+      "phys_footprint_mib": 27.360313415527344
+    },
+    {
+      "cycle": 20,
+      "phys_footprint_mib": 27.391563415527344
+    },
+    {
+      "cycle": 21,
+      "phys_footprint_mib": 27.407188415527344
+    },
+    {
+      "cycle": 22,
+      "phys_footprint_mib": 27.407188415527344
+    },
+    {
+      "cycle": 23,
+      "phys_footprint_mib": 27.407188415527344
+    },
+    {
+      "cycle": 24,
+      "phys_footprint_mib": 27.438438415527344
+    },
+    {
+      "cycle": 25,
+      "phys_footprint_mib": 27.438438415527344
+    },
+    {
+      "cycle": 26,
+      "phys_footprint_mib": 27.438438415527344
+    },
+    {
+      "cycle": 27,
+      "phys_footprint_mib": 27.454063415527344
+    },
+    {
+      "cycle": 28,
+      "phys_footprint_mib": 27.454063415527344
+    },
+    {
+      "cycle": 29,
+      "phys_footprint_mib": 27.454063415527344
+    },
+    {
+      "cycle": 30,
+      "phys_footprint_mib": 27.235313415527344
+    }
+  ]
+}

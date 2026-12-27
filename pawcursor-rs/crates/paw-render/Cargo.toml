@@ -1,0 +1,12 @@
+[package]
+name = "paw-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+paw-core = { path = "../paw-core" }
+tiny-skia.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true

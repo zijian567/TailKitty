@@ -1,0 +1,722 @@
+[
+  {
+    "workload_tag": "black_cat_default",
+    "species_id": "black-cat",
+    "backend": "iosurface",
+    "tier_logical_px": 192,
+    "pet_scale": 1.0,
+    "scale_factor": 2.0,
+    "frames": 240,
+    "all_layers_complete_frames": 175,
+    "pet_layer": {
+      "submitted": 239,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 1,
+      "rejected_stale_epoch": 0
+    },
+    "ripple_layer": {
+      "submitted": 121,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "target_layer": {
+      "submitted": 41,
+      "moved_only": 74,
+      "skipped_unchanged": 0,
+      "skipped_busy": 64,
+      "rejected_stale_epoch": 0
+    },
+    "remote_hit_layer": {
+      "submitted": 44,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "attempted_fps": 119.9170723678991,
+    "pet_submitted_fps": 119.41741789969952,
+    "all_layers_complete_fps": 87.43953193492642,
+    "pacing_overruns": 3,
+    "cpu_ms_per_sec": 161.4793303416765,
+    "phys_footprint_mib": 16.703834533691406,
+    "controller_step": {
+      "p50_us": 7.042,
+      "p95_us": 11.917,
+      "p99_us": 21.0,
+      "mean_us": 7.687683333333331
+    },
+    "pet_sdf_and_raster": {
+      "p50_us": 606.3340000000001,
+      "p95_us": 709.125,
+      "p99_us": 761.7919999999999,
+      "mean_us": 589.4298875000002
+    },
+    "world_fx_raster": {
+      "p50_us": 33.834,
+      "p95_us": 140.458,
+      "p99_us": 149.875,
+      "mean_us": 59.35350416666667
+    },
+    "sdf_and_raster": {
+      "p50_us": 661.083,
+      "p95_us": 792.7909999999999,
+      "p99_us": 830.709,
+      "mean_us": 648.783391666667
+    },
+    "pixel_export_pet_submitted": {
+      "p50_us": 17.083,
+      "p95_us": 56.666999999999994,
+      "p99_us": 70.584,
+      "mean_us": 22.440397489539745
+    },
+    "pixel_export_all_layers_complete": {
+      "p50_us": 26.001000000000005,
+      "p95_us": 91.333,
+      "p99_us": 200.625,
+      "mean_us": 37.90402285714286
+    },
+    "pet_present_api_submitted": {
+      "p50_us": 33.042,
+      "p95_us": 1499.375,
+      "p99_us": 2692.625,
+      "mean_us": 176.4237782426778
+    },
+    "all_layers_present_api_complete": {
+      "p50_us": 1239.834,
+      "p95_us": 2601.916,
+      "p99_us": 3217.9170000000004,
+      "mean_us": 1196.1635199999996
+    },
+    "runloop": {
+      "p50_us": 6.333,
+      "p95_us": 34.833,
+      "p99_us": 241.04199999999997,
+      "mean_us": 14.477429166666667
+    },
+    "total_frame_all": {
+      "p50_us": 1806.375,
+      "p95_us": 3563.209,
+      "p99_us": 7698.792,
+      "mean_us": 1882.207820833334
+    },
+    "total_frame_pet_submitted": {
+      "p50_us": 1806.375,
+      "p95_us": 3563.209,
+      "p99_us": 7698.792,
+      "mean_us": 1886.7859246861933
+    },
+    "total_frame_all_layers_complete": {
+      "p50_us": 1966.2920000000001,
+      "p95_us": 3563.209,
+      "p99_us": 7698.792,
+      "mean_us": 2121.9059600000005
+    },
+    "active_pool_mib": 1.6875,
+    "simultaneous_peak_pool_mib": 2.859375,
+    "sum_window_peaks_mib": 2.859375,
+    "vfx_coverage": {
+      "speech_bubble_frames": 168,
+      "click_ripple_frames": 121,
+      "local_click_ripple_frames": 0,
+      "target_dot_frames": 179,
+      "local_world_hit_frames": 0,
+      "remote_world_hit_frames": 44
+    },
+    "alloc_telemetry": {
+      "core_step_allocs_total": 0,
+      "core_step_bytes_total": 0,
+      "raster_allocs_per_frame": 309.8,
+      "raster_kib_per_frame": 339.9771402994792,
+      "submit_allocs_per_frame": 0.125,
+      "submit_kib_per_frame": 0.0057861328125,
+      "max_frame_total_allocs": 426,
+      "max_frame_total_kib": 446.2978515625,
+      "frame_total_alloc_limit": 500,
+      "frame_total_kib_limit": 500.0,
+      "max_single_raster_alloc_bytes": 20480,
+      "tier_resizes": 0,
+      "tier_resize_allocs_total": 0,
+      "tier_resize_kib_total": 0.0,
+      "alloc_budget_enforced": true
+    }
+  },
+  {
+    "workload_tag": "orange_tabby_default",
+    "species_id": "orange-tabby",
+    "backend": "iosurface",
+    "tier_logical_px": 192,
+    "pet_scale": 1.0,
+    "scale_factor": 2.0,
+    "frames": 240,
+    "all_layers_complete_frames": 175,
+    "pet_layer": {
+      "submitted": 239,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 1,
+      "rejected_stale_epoch": 0
+    },
+    "ripple_layer": {
+      "submitted": 121,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "target_layer": {
+      "submitted": 41,
+      "moved_only": 74,
+      "skipped_unchanged": 0,
+      "skipped_busy": 64,
+      "rejected_stale_epoch": 0
+    },
+    "remote_hit_layer": {
+      "submitted": 44,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "attempted_fps": 119.95324822150566,
+    "pet_submitted_fps": 119.45344302058272,
+    "all_layers_complete_fps": 87.46591016151454,
+    "pacing_overruns": 1,
+    "cpu_ms_per_sec": 211.90441025610266,
+    "phys_footprint_mib": 17.266334533691406,
+    "controller_step": {
+      "p50_us": 8.041,
+      "p95_us": 17.208,
+      "p99_us": 24.5,
+      "mean_us": 9.378674999999998
+    },
+    "pet_sdf_and_raster": {
+      "p50_us": 895.5830000000001,
+      "p95_us": 1095.291,
+      "p99_us": 1301.291,
+      "mean_us": 891.0258749999999
+    },
+    "world_fx_raster": {
+      "p50_us": 35.041,
+      "p95_us": 153.75,
+      "p99_us": 163.25,
+      "mean_us": 62.86825416666666
+    },
+    "sdf_and_raster": {
+      "p50_us": 936.583,
+      "p95_us": 1185.0829999999999,
+      "p99_us": 1330.7079999999999,
+      "mean_us": 953.8941291666666
+    },
+    "pixel_export_pet_submitted": {
+      "p50_us": 18.0,
+      "p95_us": 64.666,
+      "p99_us": 77.042,
+      "mean_us": 26.9954518828452
+    },
+    "pixel_export_all_layers_complete": {
+      "p50_us": 28.042,
+      "p95_us": 103.209,
+      "p99_us": 200.501,
+      "mean_us": 45.67692000000001
+    },
+    "pet_present_api_submitted": {
+      "p50_us": 41.166,
+      "p95_us": 345.084,
+      "p99_us": 1154.833,
+      "mean_us": 93.0543849372385
+    },
+    "all_layers_present_api_complete": {
+      "p50_us": 397.209,
+      "p95_us": 1683.708,
+      "p99_us": 2237.833,
+      "mean_us": 549.9100114285715
+    },
+    "runloop": {
+      "p50_us": 5.959,
+      "p95_us": 128.5,
+      "p99_us": 334.83299999999997,
+      "mean_us": 18.274504166666667
+    },
+    "total_frame_all": {
+      "p50_us": 1387.166,
+      "p95_us": 2771.75,
+      "p99_us": 5197.833,
+      "mean_us": 1571.814700000001
+    },
+    "total_frame_pet_submitted": {
+      "p50_us": 1387.166,
+      "p95_us": 2771.75,
+      "p99_us": 5197.833,
+      "mean_us": 1572.8948200836828
+    },
+    "total_frame_all_layers_complete": {
+      "p50_us": 1480.375,
+      "p95_us": 2836.25,
+      "p99_us": 5197.833,
+      "mean_us": 1685.2051657142863
+    },
+    "active_pool_mib": 1.6875,
+    "simultaneous_peak_pool_mib": 2.8125,
+    "sum_window_peaks_mib": 2.859375,
+    "vfx_coverage": {
+      "speech_bubble_frames": 168,
+      "click_ripple_frames": 121,
+      "local_click_ripple_frames": 0,
+      "target_dot_frames": 179,
+      "local_world_hit_frames": 0,
+      "remote_world_hit_frames": 44
+    },
+    "alloc_telemetry": {
+      "core_step_allocs_total": 0,
+      "core_step_bytes_total": 0,
+      "raster_allocs_per_frame": 494.2,
+      "raster_kib_per_frame": 500.54327799479165,
+      "submit_allocs_per_frame": 0.125,
+      "submit_kib_per_frame": 0.0057861328125,
+      "max_frame_total_allocs": 687,
+      "max_frame_total_kib": 643.974609375,
+      "frame_total_alloc_limit": 900,
+      "frame_total_kib_limit": 850.0,
+      "max_single_raster_alloc_bytes": 40960,
+      "tier_resizes": 0,
+      "tier_resize_allocs_total": 0,
+      "tier_resize_kib_total": 0.0,
+      "alloc_budget_enforced": true
+    }
+  },
+  {
+    "workload_tag": "orange_tabby_cgimage",
+    "species_id": "orange-tabby",
+    "backend": "cgimage",
+    "tier_logical_px": 192,
+    "pet_scale": 1.0,
+    "scale_factor": 2.0,
+    "frames": 240,
+    "all_layers_complete_frames": 240,
+    "pet_layer": {
+      "submitted": 240,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "ripple_layer": {
+      "submitted": 121,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "target_layer": {
+      "submitted": 75,
+      "moved_only": 104,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "remote_hit_layer": {
+      "submitted": 44,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "attempted_fps": 119.961987045355,
+    "pet_submitted_fps": 119.961987045355,
+    "all_layers_complete_fps": 119.961987045355,
+    "pacing_overruns": 2,
+    "cpu_ms_per_sec": 307.44807739047695,
+    "phys_footprint_mib": 19.235107421875,
+    "controller_step": {
+      "p50_us": 7.1659999999999995,
+      "p95_us": 14.167,
+      "p99_us": 25.583,
+      "mean_us": 8.026562500000004
+    },
+    "pet_sdf_and_raster": {
+      "p50_us": 900.833,
+      "p95_us": 1081.458,
+      "p99_us": 1164.2079999999999,
+      "mean_us": 886.8321375000002
+    },
+    "world_fx_raster": {
+      "p50_us": 36.417,
+      "p95_us": 149.625,
+      "p99_us": 167.042,
+      "mean_us": 61.143054166666666
+    },
+    "sdf_and_raster": {
+      "p50_us": 971.042,
+      "p95_us": 1135.375,
+      "p99_us": 1169.1680000000001,
+      "mean_us": 947.9751916666664
+    },
+    "pixel_export_pet_submitted": {
+      "p50_us": 15.166,
+      "p95_us": 23.292,
+      "p99_us": 41.041999999999994,
+      "mean_us": 16.19372916666667
+    },
+    "pixel_export_all_layers_complete": {
+      "p50_us": 19.542,
+      "p95_us": 31.958000000000002,
+      "p99_us": 42.542,
+      "mean_us": 20.26370833333334
+    },
+    "pet_present_api_submitted": {
+      "p50_us": 555.9169999999999,
+      "p95_us": 1082.5,
+      "p99_us": 3336.2090000000003,
+      "mean_us": 684.1756916666665
+    },
+    "all_layers_present_api_complete": {
+      "p50_us": 1061.208,
+      "p95_us": 3549.542,
+      "p99_us": 4645.4580000000005,
+      "mean_us": 1275.6687541666668
+    },
+    "runloop": {
+      "p50_us": 6.832999999999999,
+      "p95_us": 119.334,
+      "p99_us": 280.042,
+      "mean_us": 19.26098333333333
+    },
+    "total_frame_all": {
+      "p50_us": 2099.75,
+      "p95_us": 4920.75,
+      "p99_us": 6407.791,
+      "mean_us": 2368.6454875
+    },
+    "total_frame_pet_submitted": {
+      "p50_us": 2099.75,
+      "p95_us": 4920.75,
+      "p99_us": 6407.791,
+      "mean_us": 2368.6454875
+    },
+    "total_frame_all_layers_complete": {
+      "p50_us": 2099.75,
+      "p95_us": 4920.75,
+      "p99_us": 6407.791,
+      "mean_us": 2368.6454875
+    },
+    "active_pool_mib": 1.125,
+    "simultaneous_peak_pool_mib": 1.8330078125,
+    "sum_window_peaks_mib": 1.8330078125,
+    "vfx_coverage": {
+      "speech_bubble_frames": 168,
+      "click_ripple_frames": 121,
+      "local_click_ripple_frames": 0,
+      "target_dot_frames": 179,
+      "local_world_hit_frames": 0,
+      "remote_world_hit_frames": 44
+    },
+    "alloc_telemetry": {
+      "core_step_allocs_total": 0,
+      "core_step_bytes_total": 0,
+      "raster_allocs_per_frame": 490.825,
+      "raster_kib_per_frame": 498.51556803385415,
+      "submit_allocs_per_frame": 2.075,
+      "submit_kib_per_frame": 6.441666666666666,
+      "max_frame_total_allocs": 688,
+      "max_frame_total_kib": 729.7744140625,
+      "frame_total_alloc_limit": 900,
+      "frame_total_kib_limit": 850.0,
+      "max_single_raster_alloc_bytes": 40960,
+      "tier_resizes": 0,
+      "tier_resize_allocs_total": 0,
+      "tier_resize_kib_total": 0.0,
+      "alloc_budget_enforced": true
+    }
+  },
+  {
+    "workload_tag": "orange_tabby_vfx_stress",
+    "species_id": "orange-tabby",
+    "backend": "iosurface",
+    "tier_logical_px": 192,
+    "pet_scale": 1.0,
+    "scale_factor": 2.0,
+    "frames": 240,
+    "all_layers_complete_frames": 166,
+    "pet_layer": {
+      "submitted": 217,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 23,
+      "rejected_stale_epoch": 0
+    },
+    "ripple_layer": {
+      "submitted": 90,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 30,
+      "rejected_stale_epoch": 0
+    },
+    "target_layer": {
+      "submitted": 32,
+      "moved_only": 91,
+      "skipped_unchanged": 0,
+      "skipped_busy": 48,
+      "rejected_stale_epoch": 0
+    },
+    "remote_hit_layer": {
+      "submitted": 34,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 10,
+      "rejected_stale_epoch": 0
+    },
+    "attempted_fps": 119.92020060151224,
+    "pet_submitted_fps": 108.42784804386731,
+    "all_layers_complete_fps": 82.94480541604597,
+    "pacing_overruns": 0,
+    "cpu_ms_per_sec": 219.4654594533251,
+    "phys_footprint_mib": 22.672630310058594,
+    "controller_step": {
+      "p50_us": 6.959,
+      "p95_us": 17.208,
+      "p99_us": 34.958,
+      "mean_us": 7.9814208333333285
+    },
+    "pet_sdf_and_raster": {
+      "p50_us": 780.7909999999999,
+      "p95_us": 1031.167,
+      "p99_us": 1110.583,
+      "mean_us": 789.3901166666669
+    },
+    "world_fx_raster": {
+      "p50_us": 30.290999999999997,
+      "p95_us": 143.167,
+      "p99_us": 159.917,
+      "mean_us": 59.07377916666667
+    },
+    "sdf_and_raster": {
+      "p50_us": 861.833,
+      "p95_us": 1045.0000000000002,
+      "p99_us": 1110.75,
+      "mean_us": 848.4638958333338
+    },
+    "pixel_export_pet_submitted": {
+      "p50_us": 19.75,
+      "p95_us": 65.083,
+      "p99_us": 87.167,
+      "mean_us": 26.926682027649754
+    },
+    "pixel_export_all_layers_complete": {
+      "p50_us": 29.792,
+      "p95_us": 158.083,
+      "p99_us": 216.333,
+      "mean_us": 42.73168674698794
+    },
+    "pet_present_api_submitted": {
+      "p50_us": 57.583,
+      "p95_us": 279.875,
+      "p99_us": 2559.042,
+      "mean_us": 177.13386175115204
+    },
+    "all_layers_present_api_complete": {
+      "p50_us": 379.043,
+      "p95_us": 2908.291,
+      "p99_us": 3516.501,
+      "mean_us": 825.2108614457832
+    },
+    "runloop": {
+      "p50_us": 6.2090000000000005,
+      "p95_us": 144.833,
+      "p99_us": 233.5,
+      "mean_us": 18.306449999999998
+    },
+    "total_frame_all": {
+      "p50_us": 1232.583,
+      "p95_us": 3998.3329999999996,
+      "p99_us": 5484.041,
+      "mean_us": 1835.5160916666669
+    },
+    "total_frame_pet_submitted": {
+      "p50_us": 1201.0420000000001,
+      "p95_us": 4022.584,
+      "p99_us": 5484.041,
+      "mean_us": 1822.4897603686636
+    },
+    "total_frame_all_layers_complete": {
+      "p50_us": 1236.625,
+      "p95_us": 4506.25,
+      "p99_us": 5392.666,
+      "mean_us": 1889.8649156626507
+    },
+    "active_pool_mib": 1.734375,
+    "simultaneous_peak_pool_mib": 2.859375,
+    "sum_window_peaks_mib": 2.859375,
+    "vfx_coverage": {
+      "speech_bubble_frames": 56,
+      "click_ripple_frames": 120,
+      "local_click_ripple_frames": 0,
+      "target_dot_frames": 171,
+      "local_world_hit_frames": 0,
+      "remote_world_hit_frames": 44
+    },
+    "alloc_telemetry": {
+      "core_step_allocs_total": 0,
+      "core_step_bytes_total": 0,
+      "raster_allocs_per_frame": 439.0083333333333,
+      "raster_kib_per_frame": 428.908251953125,
+      "submit_allocs_per_frame": 0.1375,
+      "submit_kib_per_frame": 0.006298828125,
+      "max_frame_total_allocs": 687,
+      "max_frame_total_kib": 619.05078125,
+      "frame_total_alloc_limit": 900,
+      "frame_total_kib_limit": 850.0,
+      "max_single_raster_alloc_bytes": 40960,
+      "tier_resizes": 0,
+      "tier_resize_allocs_total": 0,
+      "tier_resize_kib_total": 0.0,
+      "alloc_budget_enforced": true
+    }
+  },
+  {
+    "workload_tag": "orange_tabby_giant",
+    "species_id": "orange-tabby",
+    "backend": "iosurface",
+    "tier_logical_px": 576,
+    "pet_scale": 2.5,
+    "scale_factor": 2.0,
+    "frames": 240,
+    "all_layers_complete_frames": 171,
+    "pet_layer": {
+      "submitted": 240,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "ripple_layer": {
+      "submitted": 0,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "target_layer": {
+      "submitted": 48,
+      "moved_only": 75,
+      "skipped_unchanged": 0,
+      "skipped_busy": 69,
+      "rejected_stale_epoch": 0
+    },
+    "remote_hit_layer": {
+      "submitted": 0,
+      "moved_only": 0,
+      "skipped_unchanged": 0,
+      "skipped_busy": 0,
+      "rejected_stale_epoch": 0
+    },
+    "attempted_fps": 119.92514422403967,
+    "pet_submitted_fps": 119.92514422403967,
+    "all_layers_complete_fps": 85.44666525962826,
+    "pacing_overruns": 0,
+    "cpu_ms_per_sec": 318.8664675367944,
+    "phys_footprint_mib": 42.563255310058594,
+    "controller_step": {
+      "p50_us": 7.125,
+      "p95_us": 15.333,
+      "p99_us": 24.083,
+      "mean_us": 8.0439
+    },
+    "pet_sdf_and_raster": {
+      "p50_us": 1873.375,
+      "p95_us": 2204.625,
+      "p99_us": 2314.334,
+      "mean_us": 1820.8519541666658
+    },
+    "world_fx_raster": {
+      "p50_us": 0.33299999999999996,
+      "p95_us": 23.666999999999998,
+      "p99_us": 24.625,
+      "mean_us": 10.763691666666666
+    },
+    "sdf_and_raster": {
+      "p50_us": 1879.042,
+      "p95_us": 2204.75,
+      "p99_us": 2335.959,
+      "mean_us": 1831.6156458333328
+    },
+    "pixel_export_pet_submitted": {
+      "p50_us": 161.625,
+      "p95_us": 486.875,
+      "p99_us": 544.292,
+      "mean_us": 230.53082499999988
+    },
+    "pixel_export_all_layers_complete": {
+      "p50_us": 143.708,
+      "p95_us": 470.79100000000005,
+      "p99_us": 486.875,
+      "mean_us": 201.12197660818717
+    },
+    "pet_present_api_submitted": {
+      "p50_us": 65.792,
+      "p95_us": 104.542,
+      "p99_us": 181.167,
+      "mean_us": 72.4703
+    },
+    "all_layers_present_api_complete": {
+      "p50_us": 1484.291,
+      "p95_us": 2614.7509999999997,
+      "p99_us": 4161.125,
+      "mean_us": 1299.1157543859651
+    },
+    "runloop": {
+      "p50_us": 6.458,
+      "p95_us": 10.083,
+      "p99_us": 624.5,
+      "mean_us": 21.751237500000002
+    },
+    "total_frame_all": {
+      "p50_us": 3051.167,
+      "p95_us": 4585.792,
+      "p99_us": 6456.1669999999995,
+      "mean_us": 3085.4619875000017
+    },
+    "total_frame_pet_submitted": {
+      "p50_us": 3051.167,
+      "p95_us": 4585.792,
+      "p99_us": 6456.1669999999995,
+      "mean_us": 3085.4619875000017
+    },
+    "total_frame_all_layers_complete": {
+      "p50_us": 3579.0409999999997,
+      "p95_us": 4804.791,
+      "p99_us": 6456.1669999999995,
+      "mean_us": 3387.4093801169597
+    },
+    "active_pool_mib": 15.1875,
+    "simultaneous_peak_pool_mib": 15.234375,
+    "sum_window_peaks_mib": 15.234375,
+    "vfx_coverage": {
+      "speech_bubble_frames": 168,
+      "click_ripple_frames": 120,
+      "local_click_ripple_frames": 120,
+      "target_dot_frames": 192,
+      "local_world_hit_frames": 39,
+      "remote_world_hit_frames": 0
+    },
+    "alloc_telemetry": {
+      "core_step_allocs_total": 0,
+      "core_step_bytes_total": 0,
+      "raster_allocs_per_frame": 498.3041666666667,
+      "raster_kib_per_frame": 528.3929565429687,
+      "submit_allocs_per_frame": 0.06666666666666667,
+      "submit_kib_per_frame": 0.0029541015625,
+      "max_frame_total_allocs": 660,
+      "max_frame_total_kib": 650.287109375,
+      "frame_total_alloc_limit": 900,
+      "frame_total_kib_limit": 850.0,
+      "max_single_raster_alloc_bytes": 40960,
+      "tier_resizes": 0,
+      "tier_resize_allocs_total": 0,
+      "tier_resize_kib_total": 0.0,
+      "alloc_budget_enforced": true
+    }
+  }
+]

@@ -1,0 +1,70 @@
+{
+  "binary_path": "pawcursor-rs/target/release/paw-app",
+  "binary_size_kib": 638.8,
+  "windowserver_idle_baseline": {
+    "cpu_ms_per_sec": 528.5,
+    "rss_mib": 179.16
+  },
+  "profiles": [
+    {
+      "backend": "cgimage",
+      "tier_logical_px": 192,
+      "app_cpu_ms_per_sec": 110.8,
+      "app_rss_mib": 35.91,
+      "app_physical_footprint_mib": 13.0,
+      "windowserver_cpu_ms_per_sec": 417.4,
+      "windowserver_cpu_delta_ms_per_sec": -111.1,
+      "windowserver_rss_mib": 180.56,
+      "windowserver_rss_delta_mib": 1.4,
+      "app_stderr_report": [
+        "MEASURE_START",
+        "MEASURE_END backend=CgImage tier=192 pet_scale=1.0 elapsed_s=6.00 attempted=720 submitted=720 skipped_busy=0 missed_deadlines=13 attempted_fps=120.0 submitted_fps=120.0 active_mib=1.12 actual_peak_mib=1.12"
+      ]
+    },
+    {
+      "backend": "iosurface",
+      "tier_logical_px": 192,
+      "app_cpu_ms_per_sec": 56.6,
+      "app_rss_mib": 35.05,
+      "app_physical_footprint_mib": 12.0,
+      "windowserver_cpu_ms_per_sec": 434.0,
+      "windowserver_cpu_delta_ms_per_sec": -94.5,
+      "windowserver_rss_mib": 180.69,
+      "windowserver_rss_delta_mib": 1.53,
+      "app_stderr_report": [
+        "MEASURE_START",
+        "MEASURE_END backend=IoSurface tier=192 pet_scale=1.0 elapsed_s=6.00 attempted=720 submitted=707 skipped_busy=13 missed_deadlines=6 attempted_fps=120.0 submitted_fps=117.8 active_mib=1.69 actual_peak_mib=1.69"
+      ]
+    },
+    {
+      "backend": "cgimage",
+      "tier_logical_px": 576,
+      "app_cpu_ms_per_sec": 517.0,
+      "app_rss_mib": 58.58,
+      "app_physical_footprint_mib": 35.0,
+      "windowserver_cpu_ms_per_sec": 434.4,
+      "windowserver_cpu_delta_ms_per_sec": -94.1,
+      "windowserver_rss_mib": 179.17,
+      "windowserver_rss_delta_mib": 0.01,
+      "app_stderr_report": [
+        "MEASURE_START",
+        "MEASURE_END backend=CgImage tier=576 pet_scale=2.5 elapsed_s=6.00 attempted=720 submitted=720 skipped_busy=0 missed_deadlines=2 attempted_fps=120.0 submitted_fps=120.0 active_mib=10.12 actual_peak_mib=10.12"
+      ]
+    },
+    {
+      "backend": "iosurface",
+      "tier_logical_px": 576,
+      "app_cpu_ms_per_sec": 143.7,
+      "app_rss_mib": 53.28,
+      "app_physical_footprint_mib": 30.0,
+      "windowserver_cpu_ms_per_sec": 438.1,
+      "windowserver_cpu_delta_ms_per_sec": -90.4,
+      "windowserver_rss_mib": 180.77,
+      "windowserver_rss_delta_mib": 1.61,
+      "app_stderr_report": [
+        "MEASURE_START",
+        "MEASURE_END backend=IoSurface tier=576 pet_scale=2.5 elapsed_s=6.00 attempted=720 submitted=718 skipped_busy=2 missed_deadlines=0 attempted_fps=120.0 submitted_fps=119.6 active_mib=15.19 actual_peak_mib=15.19"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,249 @@
+{
+  "provenance": {
+    "exe_size_bytes": 4092368,
+    "exe_sha256": "83dd67687a5754664abc1833cb9a003278e4c2f09bfacba3f0e9915f99270efb",
+    "arch": "aarch64",
+    "macho_uuid": "B0B8C35A-7259-369A-BC42-727D73A77F5D"
+  },
+  "platform": "macos",
+  "display_refresh_hz": 120,
+  "primary_scale_factor": 2.0,
+  "production_default_presenter": "cgimage",
+  "raster_micro": [
+    {
+      "label": "black_cat_default_192",
+      "species_id": "black-cat",
+      "logical_px": 192,
+      "scale_factor": 2.0,
+      "pet_scale": 1.0,
+      "frames": 240,
+      "raster": {
+        "p50_us": 304.666,
+        "p95_us": 361.875,
+        "p99_us": 448.25,
+        "mean_us": 294.3993
+      },
+      "avg_allocs_per_frame": 91.44166666666666,
+      "avg_kib_per_frame": 131.6103759765625,
+      "max_single_alloc_bytes": 20480
+    },
+    {
+      "label": "orange_tabby_default_192",
+      "species_id": "orange-tabby",
+      "logical_px": 192,
+      "scale_factor": 2.0,
+      "pet_scale": 1.0,
+      "frames": 240,
+      "raster": {
+        "p50_us": 476.5,
+        "p95_us": 551.5,
+        "p99_us": 633.417,
+        "mean_us": 474.4599333333335
+      },
+      "avg_allocs_per_frame": 412.875,
+      "avg_kib_per_frame": 351.33778076171876,
+      "max_single_alloc_bytes": 40960
+    },
+    {
+      "label": "orange_tabby_giant_576",
+      "species_id": "orange-tabby",
+      "logical_px": 576,
+      "scale_factor": 2.0,
+      "pet_scale": 2.5,
+      "frames": 120,
+      "raster": {
+        "p50_us": 1159.292,
+        "p95_us": 1313.542,
+        "p99_us": 1358.417,
+        "mean_us": 1158.4072666666664
+      },
+      "avg_allocs_per_frame": 416.8,
+      "avg_kib_per_frame": 364.9937255859375,
+      "max_single_alloc_bytes": 40960
+    }
+  ],
+  "presenter_suites": [
+    {
+      "presenter": "cgimage",
+      "is_production_default": true,
+      "species_id": "black-cat",
+      "active_chase": {
+        "attempted_frames": 240,
+        "submitted_frames": 240,
+        "expected_frames_at_refresh": 240,
+        "attempted_skip_ratio": 0.0,
+        "missed_refresh_deadlines": 0,
+        "elapsed_secs": 2.001404583,
+        "measured_hz": 119.91578416406576,
+        "cpu_ms_per_sec": 147.9740790620544,
+        "raster": {
+          "p50_us": 336.75,
+          "p95_us": 464.209,
+          "p99_us": 504.37500000000006,
+          "mean_us": 349.6789791666667
+        },
+        "pixel_export_submitted": {
+          "p50_us": 10.959,
+          "p95_us": 15.334,
+          "p99_us": 20.875,
+          "mean_us": 11.840983333333323
+        },
+        "present_api_submitted": {
+          "p50_us": 487.458,
+          "p95_us": 749.375,
+          "p99_us": 991.542,
+          "mean_us": 538.5225666666666
+        },
+        "synthetic_inject_to_present_p50_ms": 1.156916618347168,
+        "synthetic_inject_to_present_p95_ms": 1.613333225250244,
+        "synthetic_inject_to_present_p99_ms": 4.562208294868469,
+        "synthetic_inject_to_present_mean_ms": 1.1968199546138447,
+        "initial_phys_footprint_mib": 18.110198974609375,
+        "final_phys_footprint_mib": 18.68836975097656,
+        "peak_phys_footprint_mib": 19.28211975097656,
+        "periodic_phys_footprint_mib": [
+          18.110198974609375,
+          18.29772186279297,
+          18.31334686279297,
+          18.62586975097656,
+          18.62586975097656,
+          18.65711975097656,
+          19.28211975097656,
+          18.67274475097656,
+          18.67274475097656,
+          18.67274475097656,
+          18.68836975097656,
+          18.68836975097656,
+          18.68836975097656,
+          18.68836975097656
+        ]
+      },
+      "idle_sit": {
+        "submitted_frames": 24,
+        "elapsed_secs": 1.20202825,
+        "measured_hz": 19.966252873008603,
+        "cpu_ms_per_sec": 25.141672003133085,
+        "phys_footprint_mib": 18.82899475097656
+      },
+      "deep_sleep": {
+        "submitted_frames": 15,
+        "elapsed_secs": 1.252014084,
+        "measured_hz": 11.980695897666914,
+        "cpu_ms_per_sec": 17.37600261691622,
+        "phys_footprint_mib": 18.78211975097656
+      },
+      "stopped_paused": {
+        "submitted_frames": 0,
+        "elapsed_secs": 0.816854833,
+        "measured_hz": 0.0,
+        "cpu_ms_per_sec": 3.2062000421561296,
+        "phys_footprint_mib": 18.21961975097656
+      },
+      "giant_576_peak": {
+        "logical_px": 576,
+        "physical_px": 1152,
+        "scale_factor_used": 2.0,
+        "submitted_at_576": 8,
+        "pool_rebuilds_at_576": 1,
+        "scale_576_peak_phys_footprint_mib": 48.65716552734375,
+        "pre_pause_phys_footprint_mib": 48.65716552734375,
+        "after_idle_release_phys_footprint_mib": 43.57904052734375,
+        "active_pool_mib_at_576": 10.125,
+        "simultaneous_peak_pool_mib_at_576": 11.125,
+        "post_pause_visible": false,
+        "post_pause_active_pool_mib": 0.0
+      }
+    },
+    {
+      "presenter": "iosurface",
+      "is_production_default": false,
+      "species_id": "black-cat",
+      "active_chase": {
+        "attempted_frames": 240,
+        "submitted_frames": 240,
+        "expected_frames_at_refresh": 240,
+        "attempted_skip_ratio": 0.0,
+        "missed_refresh_deadlines": 0,
+        "elapsed_secs": 2.001511583,
+        "measured_hz": 119.90937351472724,
+        "cpu_ms_per_sec": 101.70463250324342,
+        "raster": {
+          "p50_us": 384.916,
+          "p95_us": 434.291,
+          "p99_us": 460.0,
+          "mean_us": 383.2150874999999
+        },
+        "pixel_export_submitted": {
+          "p50_us": 17.959,
+          "p95_us": 26.167,
+          "p99_us": 53.5,
+          "mean_us": 19.28837083333334
+        },
+        "present_api_submitted": {
+          "p50_us": 47.375,
+          "p95_us": 329.959,
+          "p99_us": 442.542,
+          "mean_us": 79.56945833333334
+        },
+        "synthetic_inject_to_present_p50_ms": 0.6862082481384277,
+        "synthetic_inject_to_present_p95_ms": 1.4664167165756226,
+        "synthetic_inject_to_present_p99_ms": 3.844458222389221,
+        "synthetic_inject_to_present_mean_ms": 0.8216461832324663,
+        "initial_phys_footprint_mib": 17.407119750976562,
+        "final_phys_footprint_mib": 18.094642639160156,
+        "peak_phys_footprint_mib": 18.141517639160156,
+        "periodic_phys_footprint_mib": [
+          17.407119750976562,
+          17.672744750976562,
+          17.703994750976562,
+          18.016517639160156,
+          18.032142639160156,
+          18.032142639160156,
+          18.094642639160156,
+          18.079017639160156,
+          18.079017639160156,
+          18.141517639160156,
+          18.125892639160156,
+          18.094642639160156,
+          18.094642639160156,
+          18.094642639160156
+        ]
+      },
+      "idle_sit": {
+        "submitted_frames": 24,
+        "elapsed_secs": 1.202010667,
+        "measured_hz": 19.96654493915569,
+        "cpu_ms_per_sec": 14.642132955380886,
+        "phys_footprint_mib": 18.235267639160156
+      },
+      "deep_sleep": {
+        "submitted_frames": 15,
+        "elapsed_secs": 1.252015375,
+        "measured_hz": 11.980683543922131,
+        "cpu_ms_per_sec": 8.011083729702587,
+        "phys_footprint_mib": 18.141517639160156
+      },
+      "stopped_paused": {
+        "submitted_frames": 0,
+        "elapsed_secs": 0.821072083,
+        "measured_hz": 0.0,
+        "cpu_ms_per_sec": 2.8194844861142494,
+        "phys_footprint_mib": 16.454017639160156
+      },
+      "giant_576_peak": {
+        "logical_px": 576,
+        "physical_px": 1152,
+        "scale_factor_used": 2.0,
+        "submitted_at_576": 8,
+        "pool_rebuilds_at_576": 1,
+        "scale_576_peak_phys_footprint_mib": 54.95404052734375,
+        "pre_pause_phys_footprint_mib": 39.76654052734375,
+        "after_idle_release_phys_footprint_mib": 24.516517639160156,
+        "active_pool_mib_at_576": 15.1875,
+        "simultaneous_peak_pool_mib_at_576": 30.375,
+        "post_pause_visible": false,
+        "post_pause_active_pool_mib": 0.0
+      }
+    }
+  ]
+}

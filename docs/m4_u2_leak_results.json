@@ -1,0 +1,145 @@
+{
+  "total_cycles": 30,
+  "warmup_cycles": 10,
+  "measured_cycles": 20,
+  "control_change_events_total": 105,
+  "exercised_real_controls": true,
+  "exercised_user_perform_close": true,
+  "baseline_mib": 7.391265869140625,
+  "after_cycle_1_mib": 23.73529052734375,
+  "after_warmup_mib": 29.141586303710938,
+  "final_after_close_mib": 29.282211303710938,
+  "steady_delta_mib": 0.140625,
+  "steady_kib_per_cycle": 7.2,
+  "delta_from_baseline_mib": 21.890945434570312,
+  "steady_net_rust_allocs": 0,
+  "steady_net_rust_bytes": 0,
+  "live_prefs_handlers_after_close": 0,
+  "passed": true,
+  "samples": [
+    {
+      "cycle": 0,
+      "phys_footprint_mib": 7.391265869140625
+    },
+    {
+      "cycle": 1,
+      "phys_footprint_mib": 23.73529052734375
+    },
+    {
+      "cycle": 2,
+      "phys_footprint_mib": 27.204063415527344
+    },
+    {
+      "cycle": 3,
+      "phys_footprint_mib": 28.188438415527344
+    },
+    {
+      "cycle": 4,
+      "phys_footprint_mib": 29.625938415527344
+    },
+    {
+      "cycle": 5,
+      "phys_footprint_mib": 30.204063415527344
+    },
+    {
+      "cycle": 6,
+      "phys_footprint_mib": 30.547836303710938
+    },
+    {
+      "cycle": 7,
+      "phys_footprint_mib": 30.657211303710938
+    },
+    {
+      "cycle": 8,
+      "phys_footprint_mib": 30.766586303710938
+    },
+    {
+      "cycle": 9,
+      "phys_footprint_mib": 30.813461303710938
+    },
+    {
+      "cycle": 10,
+      "phys_footprint_mib": 29.141586303710938
+    },
+    {
+      "cycle": 11,
+      "phys_footprint_mib": 29.594711303710938
+    },
+    {
+      "cycle": 12,
+      "phys_footprint_mib": 30.219711303710938
+    },
+    {
+      "cycle": 13,
+      "phys_footprint_mib": 30.657211303710938
+    },
+    {
+      "cycle": 14,
+      "phys_footprint_mib": 31.297836303710938
+    },
+    {
+      "cycle": 15,
+      "phys_footprint_mib": 31.282211303710938
+    },
+    {
+      "cycle": 16,
+      "phys_footprint_mib": 31.204086303710938
+    },
+    {
+      "cycle": 17,
+      "phys_footprint_mib": 31.188461303710938
+    },
+    {
+      "cycle": 18,
+      "phys_footprint_mib": 31.110336303710938
+    },
+    {
+      "cycle": 19,
+      "phys_footprint_mib": 31.204086303710938
+    },
+    {
+      "cycle": 20,
+      "phys_footprint_mib": 31.297836303710938
+    },
+    {
+      "cycle": 21,
+      "phys_footprint_mib": 31.313461303710938
+    },
+    {
+      "cycle": 22,
+      "phys_footprint_mib": 31.391586303710938
+    },
+    {
+      "cycle": 23,
+      "phys_footprint_mib": 31.438461303710938
+    },
+    {
+      "cycle": 24,
+      "phys_footprint_mib": 31.422836303710938
+    },
+    {
+      "cycle": 25,
+      "phys_footprint_mib": 31.391586303710938
+    },
+    {
+      "cycle": 26,
+      "phys_footprint_mib": 31.329086303710938
+    },
+    {
+      "cycle": 27,
+      "phys_footprint_mib": 31.329086303710938
+    },
+    {
+      "cycle": 28,
+      "phys_footprint_mib": 31.329086303710938
+    },
+    {
+      "cycle": 29,
+      "phys_footprint_mib": 31.391586303710938
+    },
+    {
+      "cycle": 30,
+      "phys_footprint_mib": 29.282211303710938
+    }
+  ]
+}

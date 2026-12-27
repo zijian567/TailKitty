@@ -1,0 +1,12 @@
+[package]
+name = "paw-audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+paw-core = { path = "../paw-core" }
+cpal = "0.18"
+rtrb = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
