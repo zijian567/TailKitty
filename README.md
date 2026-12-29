@@ -4,12 +4,39 @@
 
 基于 **纯 Rust + 96×96 角色局部 9 部件 SDF + `tiny-skia` CPU 光栅化 + 双端原生透明覆盖窗（macOS AppKit `NSPanel` / Windows Win32 Layered `HWND`）** 构建的跨平台原生桌面鼠标宠物应用（零 WebView、零 `wgpu`、零 `winit`/`tao`、零未公开私有系统 API）。
 
+> **下载安装包（v2.0.0）**：[macOS Universal `.dmg`（4.75 MB）](https://github.com/zijian567/TailKitty/releases/download/v2.0.0/TailKitty-macos-universal.dmg) · [Windows x64 `.zip`（822 KB）](https://github.com/zijian567/TailKitty/releases/download/v2.0.0/TailKitty-windows-x64.zip) · [查看全部 Release 资产与 SHA-256](https://github.com/zijian567/TailKitty/releases/tag/v2.0.0)
+
+## 官网与互动沙盒预览
+
+`website/` 目录内置基于 **Next.js 16 + Rust WebAssembly（直接复用 `paw-core` 与 `paw-render`）** 构建的互动展示官网与在线沙盒：
+
+![TailKitty 互动展示官网首页](assets/screenshots/website-hero.png)
+
+| 三只猫与 15 套独立色卡预设 | WebAssembly 实时互动沙盒（`/playground`） |
+| --- | --- |
+| ![三只猫与 15 套配色随心换](assets/screenshots/website-cats.png) | ![TailKitty 在线互动沙盒与毛线球物理](assets/screenshots/website-playground.png) |
+
+![16 段程序化骨骼动画与 8 朝向逐帧检视器](assets/screenshots/website-spritesheet.png)
+
+本地启动互动官网（默认运行在 `http://localhost:3000`）：
+
+```bash
+cd website
+pnpm install
+pnpm dev
+```
+
 ## 在 Mac 上安装
 
 1. 打开 `TailKitty-macos-universal.dmg`，将左侧的「TailKitty」拖到右侧的 `Applications` 文件夹。也可以选中应用并按 ⌘C，再按 ⇧⌘A 打开「应用程序」，按 ⌘V 粘贴。
 2. 等待拷贝完成后推出磁盘映像，从「应用程序」打开 TailKitty。点击菜单栏的猫头图标即可打开偏好设置。
 
 更新时先从菜单栏退出旧版。TailKitty 沿用原应用标识 `space.aimouse.pawcursor` 和设置目录，三只猫的设置会自动保留。
+
+## 在 Windows 上安装
+
+1. 下载并解压 `TailKitty-windows-x64.zip`，双击运行单文件 `TailKitty.exe`（Windows 10 / 11 x64，原生支持 Per-Monitor DPI v2 多屏缩放，无需安装任何额外运行时）。
+2. 右键右下角系统托盘中的猫头图标即可切换黑猫 / 橘猫 / 奶牛猫、调节分级音量或打开偏好设置（`Ctrl + Shift + O`）。
 
 ## 切换角色
 
