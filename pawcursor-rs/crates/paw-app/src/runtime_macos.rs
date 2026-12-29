@@ -1,4 +1,4 @@
-//! Full macOS Native Desktop Runtime for PawCursor v2 (M4 Round 3 — All P0/P1/P2 Hardened):
+//! Full macOS Native Desktop Runtime for TailKitty v2 (M4 Round 3 — All P0/P1/P2 Hardened):
 //! - **P1-06**: Official production default is `MacPresenterKind::CgImage` (`--presenter=iosurface` opt-in).
 //! - **P1-R2-01**: Unified monotonic OS uptime clock (`NSProcessInfo::processInfo().systemUptime() * 1000.0`,
 //!   identical to `NSEvent::timestamp()`) + `TimelineStepper` chronological event/substep execution.
@@ -12,10 +12,17 @@
 //!   `run_macos_m4_smoke` (counting real `PresentOutcome::Submitted` deltas, verifying actual allocated
 //!   framebuffer widths, strict 4-window intersection click-through, and mandatory exit assertions).
 
+mod audio_probe;
+mod follow_trace;
+mod frame_clock;
+pub use follow_trace::FollowInput;
+use follow_trace::Observation;
+mod session_poll;
+
 use crate::hotkeys::{HotkeyAction, HotkeyController};
 use crate::instance::SingleInstanceGuard;
 use crate::prefs_macos::MacPrefsWindow;
-use crate::prefs_shared::PrefsEvent;
+use crate::prefs_shared::{PrefsEvent, SoundPreview};
 use crate::scheduler::{FrameScheduler, FrameTier, SchedulerInput};
 use crate::settings_store::{load_settings, save_settings};
 use crate::timeline::{
@@ -25,8 +32,10 @@ use crate::timeline::{
     ControlActionKind, PointerInputKind, RuntimeLifecycleFlags, StampedControlAction,
     TimelineStepper, TimestampedPointerEvent,
 };
-use crate::tray::{TrayAction, TrayController};
+use crate::tray::TrayController;
+use audio_probe::{wait_for_live_audio, AudioProbe, LiveAudioProbe};
 use block2::RcBlock;
+use frame_clock::{DisplayPhase, FrameClock};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{msg_send, sel, MainThreadMarker};
@@ -38,12 +47,12 @@ use objc2_app_kit::{
     NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    NSDate, NSNotification, NSNotificationCenter, NSObjectProtocol, NSProcessInfo, NSRunLoop,
+    NSActivityOptions, NSDate, NSNotification, NSNotificationCenter, NSObjectProtocol, NSProcessInfo, NSRunLoop,
     NSString,
 };
-use paw_audio::AudioEngine;
+use paw_audio::MacAudio;
 use paw_core::controller::PetController;
-use paw_core::species::resolve_species_str;
+use paw_core::species::{BLACK_CAT, BLACK_CAT_ID, RENDER_SCALE};
 use paw_core::types::PetSettings;
 use paw_core::{
     DisplayEpoch, DisplayKey, LogicalRect, PhysicalDirtyRect, SubmissionPlan, SurfaceLayerRole,
@@ -64,9 +73,12 @@ use paw_render::sticker::{
 };
 use paw_render::CpuFrameBuffer;
 use serde::{Deserialize, Serialize};
+pub(crate) use session_poll::serve_session_queries;
+use session_poll::SessionPoll;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Single authoritative production presenter default for macOS (`P1-06`, `P1-R2-09`),
@@ -88,22 +100,19 @@ fn macos_screen_number(screen: &NSScreen) -> Option<u32> {
     Some(num)
 }
 
-/// Queries refresh rate (Hz) of the active monitor matching `target_monitor_id`, guarded by
-/// `respondsToSelector:` for macOS 11 compatibility (`P1-R2-06`).
-fn query_macos_display_refresh_hz(mtm: MainThreadMarker, target_monitor_id: u32) -> u32 {
+/// Do not phase-lock to the main screen when the active monitor disappears.
+fn screen_for_id(mtm: MainThreadMarker, target_monitor_id: u32) -> Option<Retained<NSScreen>> {
     let screens = NSScreen::screens(mtm);
     let count = screens.count();
-    if count == 0 {
+    (0..count)
+        .map(|i| screens.objectAtIndex(i))
+        .find(|screen| macos_screen_number(screen) == Some(target_monitor_id))
+}
+
+fn query_macos_display_refresh_hz(mtm: MainThreadMarker, target_monitor_id: u32) -> u32 {
+    let Some(selected) = screen_for_id(mtm, target_monitor_id) else {
         return 60;
-    }
-    let mut selected = screens.objectAtIndex(0);
-    for i in 0..count {
-        let sc = screens.objectAtIndex(i);
-        if macos_screen_number(&sc) == Some(target_monitor_id) {
-            selected = sc;
-            break;
-        }
-    }
+    };
     let responds: bool =
         unsafe { msg_send![&*selected, respondsToSelector: sel!(maximumFramesPerSecond)] };
     if !responds {
@@ -111,6 +120,27 @@ fn query_macos_display_refresh_hz(mtm: MainThreadMarker, target_monitor_id: u32)
     }
     let hz = selected.maximumFramesPerSecond();
     paw_platform::sanitize_display_refresh_hz(hz.clamp(0, u32::MAX as isize) as u32)
+}
+
+// Read one display phase on entry to active tracking, never from the
+// steady-state render path. Older systems retain the fixed cadence.
+fn display_phase(mtm: MainThreadMarker, monitor: u32) -> Option<DisplayPhase> {
+    let screen = screen_for_id(mtm, monitor)?;
+    let supported: bool =
+        unsafe { msg_send![&*screen, respondsToSelector: sel!(lastDisplayUpdateTimestamp)] };
+    if !supported {
+        return None;
+    }
+    DisplayPhase::new(
+        screen.lastDisplayUpdateTimestamp(),
+        screen.minimumRefreshInterval(),
+        macos_uptime_ms() / 1000.,
+    )
+}
+
+// All characters use the same active cadence, capped at the display refresh rate.
+fn tracking_hz(display_hz: u32) -> u32 {
+    display_hz.min(60)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -173,7 +203,23 @@ impl MacEventMonitors {
                 // screen coordinates; for local window events, convert to screen coordinates!
                 let loc_in_win = ev.locationInWindow();
                 let loc = match ev.window(unsafe { MainThreadMarker::new_unchecked() }) {
-                    Some(win) => win.convertPointToScreen(loc_in_win),
+                    Some(win) => {
+                        // A preferences gesture should play only its preview. Still forward
+                        // releases so a drag begun outside the panel cannot get stuck.
+                        if matches!(
+                            ev.r#type(),
+                            NSEventType::LeftMouseDown | NSEventType::RightMouseDown
+                                | NSEventType::OtherMouseDown | NSEventType::LeftMouseDragged
+                                | NSEventType::RightMouseDragged | NSEventType::OtherMouseDragged
+                                | NSEventType::ScrollWheel
+                        ) && (MacPrefsWindow::is_preferences_window(&win)
+                            || win.contentView().and_then(|view| view.hitTest(loc_in_win))
+                                .and_then(|view| view.enclosingMenuItem()).is_some())
+                        {
+                            return;
+                        }
+                        win.convertPointToScreen(loc_in_win)
+                    }
                     None => loc_in_win,
                 };
                 let etype = ev.r#type();
@@ -285,7 +331,14 @@ impl MacEventMonitors {
             let ev = unsafe { ev_ptr.as_ref() };
             handle_ns_event(ev, &pq_g);
         });
-        let global_mon = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global_block);
+        // Passive movement is sampled twice per active frame. Subscribing to
+        // every global move makes AppKit drain an unbounded WindowServer burst
+        // inside nextEvent, even with a nonblocking deadline. Buttons, drags
+        // and scroll retain their original event times and coordinates.
+        let global_mon = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            mask & !NSEventMask::MouseMoved,
+            &global_block,
+        );
 
         let pq_l = pointer_queue.clone();
         let local_block = RcBlock::new(move |ev_ptr: NonNull<NSEvent>| -> *mut NSEvent {
@@ -423,6 +476,32 @@ impl Drop for MacEventMonitors {
     }
 }
 
+fn cursor_moved(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() > 0.25 || (a.1 - b.1).abs() > 0.25
+}
+
+fn append_hover_samples(
+    events: &mut Vec<TimestampedPointerEvent>,
+    mid: TimestampedPointerEvent,
+    end: (f64, f64),
+    ts_ms: f64,
+    capture_seq: u64,
+    display: DisplayKey,
+) {
+    let moved = mid.display_key != Some(display)
+        || mid.capture_pos.is_some_and(|pos| cursor_moved(pos, end));
+    events.push(mid);
+    if moved {
+        events.push(TimestampedPointerEvent {
+            ts_ms,
+            capture_seq,
+            display_key: Some(display),
+            capture_pos: Some(end),
+            kind: PointerInputKind::MoveReleased { x: end.0, y: end.1 },
+        });
+    }
+}
+
 fn find_display_for_point(displays: &[DesktopDisplayInfo], x: f64, y: f64) -> DesktopDisplayInfo {
     for &d in displays {
         let b = d.logical_bounds;
@@ -433,14 +512,59 @@ fn find_display_for_point(displays: &[DesktopDisplayInfo], x: f64, y: f64) -> De
     displays[0]
 }
 
+/// Track the user's pointer at interactive timer precision only while
+/// following. Idle, sleep, pause and shutdown release the activity token.
+#[derive(Default)]
+struct TrackingActivity(Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>);
+
+impl TrackingActivity {
+    fn set_active(&mut self, active: bool) {
+        if active == self.0.is_some() {
+            return;
+        }
+        let process = NSProcessInfo::processInfo();
+        if let Some(token) = self.0.take() {
+            // SAFETY: token comes from the matching begin call on this process.
+            unsafe { process.endActivity(&token) };
+        } else {
+            let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+                | NSActivityOptions::LatencyCritical;
+            self.0 = Some(process.beginActivityWithOptions_reason(
+                options, &NSString::from_str("Tracking pointer movement"),
+            ));
+        }
+    }
+}
+
+impl Drop for TrackingActivity {
+    fn drop(&mut self) {
+        self.set_active(false);
+    }
+}
+
 fn pump_macos_events_nonblocking(mtm: MainThreadMarker) {
+    dispatch_events(mtm, Duration::ZERO);
+}
+
+/// AppKit can block on a WindowServer round trip even when passed distantPast.
+/// During active tracking, service the main run loop while waiting between
+/// submissions. Stop fetching when the budget expires, including after a menu.
+/// Only a nil response proves the queue drained. A full batch, a nested
+/// menu loop or a dispatch that consumed the budget still needs a fresh poll.
+fn dispatch_events(mtm: MainThreadMarker, budget: Duration) -> bool {
     let app = NSApplication::sharedApplication(mtm);
-    let past = NSDate::distantPast();
+    let start = Instant::now();
+    let stop = if budget.is_zero() {
+        NSDate::distantPast()
+    } else {
+        NSDate::dateWithTimeIntervalSinceNow(budget.as_secs_f64())
+    };
     let mode = unsafe { objc2_foundation::NSDefaultRunLoopMode };
+    let mut drained = false;
     for _ in 0..32 {
         let ev = app.nextEventMatchingMask_untilDate_inMode_dequeue(
             NSEventMask::Any,
-            Some(&past),
+            Some(&stop),
             mode,
             true,
         );
@@ -451,11 +575,34 @@ fn pump_macos_events_nonblocking(mtm: MainThreadMarker) {
                 // occurrence time rather than post-sleep callback time!
                 let _dispatch_scope = MacosDispatchScope::enter(e.timestamp() * 1000.0);
                 app.sendEvent(&e);
+                if !budget.is_zero() && start.elapsed() >= budget {
+                    break;
+                }
             }
-            None => break,
+            None => {
+                drained = true;
+                break;
+            }
         }
     }
-    let _ = NSRunLoop::mainRunLoop().runMode_beforeDate(mode, &past);
+    // A timed AppKit wait already runs the default mode. Only immediate
+    // polls need a separate chance to deliver timers and dispatch sources.
+    if budget.is_zero() {
+        let _ = NSRunLoop::mainRunLoop().runMode_beforeDate(mode, &stop);
+    }
+    drained
+}
+
+// Leave room for WindowServer to return from the last AppKit poll. The
+// frame deadline itself stays fixed. The cursor is still sampled at the tick.
+const EVENT_HEADROOM: Duration = Duration::from_millis(4);
+
+fn final_poll_budget(remaining: Duration, elapsed: Duration) -> Duration {
+    remaining.saturating_sub(elapsed + EVENT_HEADROOM)
+}
+
+fn needs_appkit_poll(drained_age: Option<Duration>, button_held: bool) -> bool {
+    button_held || !matches!(drained_age, Some(age) if age <= EVENT_HEADROOM + Duration::from_millis(2))
 }
 
 fn logical_bounds_to_dirty_rect(
@@ -484,6 +631,21 @@ fn logical_bounds_to_dirty_rect(
     })
 }
 
+fn open_preferences(
+    mtm: MainThreadMarker,
+    settings: &PetSettings,
+    audio: &Rc<MacAudio>,
+    tray: &TrayController,
+) -> Result<MacPrefsWindow, String> {
+    let mut window = MacPrefsWindow::open(mtm, settings, true)?;
+    window.bind_sound_menu(tray.item_controls());
+    let audio = Rc::clone(audio);
+    window.set_sound_preview(SoundPreview::new(move |settings, event| {
+        audio.preview(settings, event);
+    }));
+    Ok(window)
+}
+
 /// Shared production macOS runtime state driving BOTH `run_macos_desktop_app` AND `run_macos_m4_smoke` (`P1-R2-09`)!
 struct MacProductionRuntime {
     mtm: MainThreadMarker,
@@ -491,7 +653,7 @@ struct MacProductionRuntime {
     persist_settings: bool,
     tray: TrayController,
     hotkeys: HotkeyController,
-    audio: AudioEngine,
+    audio: Rc<MacAudio>,
     monitors: MacEventMonitors,
     displays: Vec<DesktopDisplayInfo>,
     display_hz: u32,
@@ -525,7 +687,16 @@ struct MacProductionRuntime {
     prev_pet_pos: (f64, f64),
     last_has_speech_bubble: bool,
     last_target_dot_alpha_bits: Option<u64>,
-    last_os_lock_poll: Instant,
+    session_poll: SessionPoll,
+    startup_event_pump_ms: f64,
+    tracking_activity: TrackingActivity,
+    active_epoch: Option<DisplayEpoch>,
+    display_phase: Option<DisplayPhase>,
+    mid_frame_hover: Option<TimestampedPointerEvent>,
+    drained_at: Option<Instant>,
+    observation: Option<Observation>,
+    last_pump_us: f64,
+    last_before_raster_us: f64,
     last_raster_us: f64,
     last_pixel_export_us: f64,
     last_present_api_us: f64,
@@ -545,7 +716,15 @@ impl MacProductionRuntime {
     ) -> Result<Self, String> {
         let tray = TrayController::new(&settings)?;
         let hotkeys = HotkeyController::new()?;
-        let audio = AudioEngine::new(settings.sound_enabled, settings.volume);
+        let audio = Rc::new(
+            MacAudio::new(settings.sound_enabled, settings.volume)
+                .map_err(|err| format!("Start CoreAudio worker: {err}"))?,
+        );
+        audio.apply_settings(&settings);
+        let menu_audio = Rc::clone(&audio);
+        tray.item_controls().set_preview(SoundPreview::new(move |settings, event| {
+            menu_audio.preview(settings, event);
+        }));
 
         let displays = all_displays_info(mtm);
         let cur_disp = primary_display_info(mtm);
@@ -563,7 +742,12 @@ impl MacProductionRuntime {
         let mut ctrl = PetController::new(init_x, init_y, 0x5041_5732);
         ctrl.update_settings(settings.clone());
         let mut renderer = StickerRenderer::new();
-        let layout = OverlayLayoutEngine::new(init_x, init_y, 192, settings.size);
+        let layout = OverlayLayoutEngine::new_with_render_scale(
+            init_x,
+            init_y,
+            192,
+            settings.size * RENDER_SCALE,
+        );
         let (ripple_w, ripple_h) = layout.ripple_surface_size();
         let (remote_hit_w, remote_hit_h) = layout.remote_hit_surface_size();
 
@@ -618,10 +802,18 @@ impl MacProductionRuntime {
         remote_hit_win.release_idle_buffers();
 
         let prefs_win = if open_prefs_on_start {
-            MacPrefsWindow::open(mtm, &settings, true).ok()
+            open_preferences(mtm, &settings, &audio, &tray).ok()
         } else {
             None
         };
+
+        // Finish dispatching launch notifications and queued window events
+        // before starting the frame clock. The monitors are already installed,
+        // so the first tick still observes all pending input and lifecycle edges.
+        // No controller step, audio trigger or window submission during setup.
+        let startup_pump = Instant::now();
+        autoreleasepool(|_| pump_macos_events_nonblocking(mtm));
+        let startup_event_pump_ms = startup_pump.elapsed().as_secs_f64() * 1000.;
 
         // P1-R11-02, P1-R12-01, P1-R12-02: Initialize desktop session lock AND display-sleep state
         // from strictly public CoreGraphics APIs (fail-closed if Unavailable!).
@@ -633,9 +825,12 @@ impl MacProductionRuntime {
         if initial_screen_locked || initial_screens_asleep {
             pet_win.set_visible(false);
             pet_win.release_idle_buffers();
+        } else if !settings.paused {
+            pet_win.preallocate_backing(pet_buf.physical_width(), pet_buf.physical_height())?;
         }
 
         let now_ms = macos_uptime_ms();
+        ctrl.set_cursor_target(init_x, init_y, now_ms);
         Ok(Self {
             mtm,
             settings,
@@ -676,7 +871,16 @@ impl MacProductionRuntime {
             prev_pet_pos: (init_x, init_y),
             last_has_speech_bubble: false,
             last_target_dot_alpha_bits: None,
-            last_os_lock_poll: Instant::now() - Duration::from_secs(1),
+            session_poll: SessionPoll::new(),
+            startup_event_pump_ms,
+            tracking_activity: TrackingActivity::default(),
+            active_epoch: None,
+            display_phase: None,
+            mid_frame_hover: None,
+            drained_at: None,
+            observation: None,
+            last_pump_us: 0.,
+            last_before_raster_us: 0.,
             last_raster_us: 0.0,
             last_pixel_export_us: 0.0,
             last_present_api_us: 0.0,
@@ -688,17 +892,21 @@ impl MacProductionRuntime {
 
     fn apply_settings_update(&mut self, next: PetSettings) {
         let was_paused = self.settings.paused;
+        if self.settings.species_id != next.species_id {
+            self.prev_pet_dirty = None;
+        }
         self.settings = next;
         self.settings.sanitize();
+        // Cut the live callback before settings file I/O or menu updates.
+        self.audio.apply_settings(&self.settings);
         if self.persist_settings {
             if let Err(err) = save_settings(&self.settings) {
-                eprintln!("[PawCursor] Failed to save settings: {err}");
+                eprintln!("[TailKitty] Failed to save settings: {err}");
             }
         }
         self.ctrl.update_settings(self.settings.clone());
-        self.layout.update_pet_scale(self.settings.size);
-        self.audio
-            .set_config(self.settings.sound_enabled, self.settings.volume);
+        self.layout
+            .update_render_scale(self.settings.size * RENDER_SCALE);
         self.tray.sync_settings(&self.settings);
         if let Some(pw) = self.prefs_win.as_mut() {
             pw.sync_external_settings(&self.settings);
@@ -755,6 +963,55 @@ impl MacProductionRuntime {
         self.buffers_dirty_on_resume = true;
     }
 
+    /// Service AppKit in the slack between submissions, with a mid-frame
+    /// hover sample and a second drain close to the next scheduled tick.
+    /// Never extend the absolute interval to pay for event dispatch.
+    fn wait_for_frame(&mut self, clock: &mut FrameClock, start: Instant, interval: Duration) -> u64 {
+        let active = self.tracking_activity.0.is_some();
+        let epoch = active.then_some(self.epoch);
+        let mut alignment = None;
+        if epoch != self.active_epoch {
+            self.active_epoch = epoch;
+            self.display_phase = epoch.and_then(|_| display_phase(self.mtm, self.cur_display_key.monitor_id));
+            alignment = self.display_phase;
+        }
+        clock.wait(start, interval, alignment, |remaining| {
+            if !active {
+                return;
+            }
+            autoreleasepool(|_| {
+                let begin = Instant::now();
+                let mid = remaining.saturating_sub(interval / 2);
+                let mut drained = None;
+                if !mid.is_zero() && dispatch_events(self.mtm, mid) && NSEvent::pressedMouseButtons() == 0 {
+                    drained = Some(Instant::now());
+                    let pos = NSEvent::mouseLocation();
+                    let (x, y) = (pos.x, self.primary_h - pos.y);
+                    if cursor_moved(self.last_cursor, (x, y)) {
+                        self.mid_frame_hover = Some(TimestampedPointerEvent {
+                            ts_ms: macos_uptime_ms(),
+                            capture_seq: self.monitors.next_capture_seq(),
+                            display_key: Some(find_display_for_point(&self.displays, x, y).key),
+                            capture_pos: Some((x, y)),
+                            kind: PointerInputKind::MoveReleased { x, y },
+                        });
+                    }
+                }
+                // A slow frame may still have time for the final poll even
+                // if it already missed the midpoint. If the first drain ran
+                // late and returned nil, retain it for the freshness check.
+                let tail = final_poll_budget(remaining, begin.elapsed());
+                self.drained_at = if tail.is_zero() {
+                    drained
+                } else if dispatch_events(self.mtm, tail) && NSEvent::pressedMouseButtons() == 0 {
+                    Some(Instant::now())
+                } else {
+                    None
+                };
+            });
+        })
+    }
+
     /// Executes ONE real production runtime tick (`P1-R2-01`, `P1-R2-05`, `P1-R2-06`, `P1-R2-07`, `P1-R2-09`).
     /// When `injected_events` is `Some(...)` (used by `--m4-smoke-secs`), synthetic pointer events
     /// flow through the EXACT same epoch filter, chronological `TimelineStepper`, `FrameScheduler`,
@@ -762,7 +1019,7 @@ impl MacProductionRuntime {
     fn tick_once(
         &mut self,
         injected_events: Option<Vec<TimestampedPointerEvent>>,
-        poll_live_os_cursor: bool,
+        poll_live_os: bool,
     ) -> Result<FrameTier, String> {
         let frame_start = Instant::now();
         let mut out_tier = FrameTier::Stopped;
@@ -774,7 +1031,14 @@ impl MacProductionRuntime {
         autoreleasepool(|_| -> Result<(), String> {
             // P1-R5-03: Pump AppKit events FIRST, then read `now_ms` so tick timestamps are never
             // earlier than pumped lifecycle/pointer notifications!
-            pump_macos_events_nonblocking(self.mtm);
+            // Consume a successful pre-drain only once. Fall back for busy
+            // queues, stale observations, buttons, startup and inactive tiers.
+            let age = self.drained_at.take().map(|at| at.elapsed());
+            if needs_appkit_poll(age, NSEvent::pressedMouseButtons() != 0) {
+                pump_macos_events_nonblocking(self.mtm);
+            }
+            let mid_frame_hover = self.mid_frame_hover.take();
+            self.last_pump_us = frame_start.elapsed().as_secs_f64() * 1e6;
             let now_ms = macos_uptime_ms();
 
             // 1. Apply overflow-immune per-channel lifecycle state + public OS session/display-power
@@ -786,30 +1050,18 @@ impl MacProductionRuntime {
                 system_asleep: self.system_asleep,
                 display_asleep: self.screens_asleep,
             };
-            let (os_lock_poll, os_disp_poll) = if poll_live_os_cursor {
-                // Always query immediately when a lifecycle event arrived or while already suspended;
-                // throttle periodic empty-inbox missed-notification checks to 4 Hz (250 ms) to avoid
-                // calling `CGWindowListCopyWindowInfo` 120 times/sec during active chase!
-                let should_poll_os = lc.any_event()
-                    || self.screen_locked
-                    || self.screens_asleep
-                    || self.last_os_lock_poll.elapsed() >= Duration::from_millis(250);
-                if should_poll_os {
-                    self.last_os_lock_poll = Instant::now();
-                    (
-                        query_macos_session_lock_state(),
-                        query_macos_displays_asleep(),
-                    )
-                } else {
-                    (paw_platform::OsSessionLockState::Unavailable, None)
-                }
+            let (os_lock_poll, os_disp_poll) = if poll_live_os {
+                self.session_poll.read(lc.any_event() || lc_flags.is_suspended())
             } else {
                 (paw_platform::OsSessionLockState::Unavailable, None)
             };
+            // A recorded pointer path stays on its own monitor even if the user's
+            // physical mouse is on another screen. Keep live power/session checks.
+            let poll_live_os_cursor = poll_live_os && injected_events.is_none();
             let lc_out = reconcile_runtime_lifecycle_tick(
                 &mut lc_flags,
                 lc,
-                poll_live_os_cursor,
+                poll_live_os,
                 os_lock_poll,
                 os_disp_poll,
                 || (now_ms, self.monitors.next_capture_seq()),
@@ -827,23 +1079,7 @@ impl MacProductionRuntime {
             // 2. Poll Tray + Global Hotkeys + Lazy U2 Preferences events and replay in exact
             // capture-sequence order (`P1-R7-03`)!
             let mut merged_controls: Vec<StampedControlAction> = Vec::new();
-            for st_act in self.tray.poll_actions() {
-                let kind = match st_act.action {
-                    TrayAction::TogglePause => ControlActionKind::TogglePause,
-                    TrayAction::TriggerMeow => ControlActionKind::TriggerMeow,
-                    TrayAction::SetSpecies(sp) => ControlActionKind::SetSpecies(sp),
-                    TrayAction::SetSize(sz) => ControlActionKind::SetSize(sz),
-                    TrayAction::ToggleSound => ControlActionKind::ToggleSound,
-                    TrayAction::SetVolume(vol) => ControlActionKind::SetVolume(vol),
-                    TrayAction::OpenPreferences => ControlActionKind::OpenPreferences,
-                    TrayAction::Quit => ControlActionKind::Quit,
-                };
-                merged_controls.push(StampedControlAction {
-                    seq: st_act.seq,
-                    ts_ms: st_act.ts_ms,
-                    kind,
-                });
-            }
+            merged_controls.extend(self.tray.poll_actions().into_iter().map(StampedControlAction::from));
             for st_hk in self.hotkeys.poll_actions() {
                 let kind = match st_hk.action {
                     HotkeyAction::TogglePause => ControlActionKind::TogglePause,
@@ -870,13 +1106,6 @@ impl MacProductionRuntime {
                                 kind: ControlActionKind::PrefsDelta(delta),
                             });
                         }
-                        PrefsEvent::TestMeow => {
-                            merged_controls.push(StampedControlAction {
-                                seq: st_pev.seq,
-                                ts_ms: st_pev.ts_ms,
-                                kind: ControlActionKind::TriggerMeow,
-                            });
-                        }
                         PrefsEvent::Closed => {}
                     }
                 }
@@ -897,7 +1126,7 @@ impl MacProductionRuntime {
                 if outcome.open_prefs_req {
                     if let Some(pw) = &self.prefs_win {
                         pw.focus(self.mtm);
-                    } else if let Ok(pw) = MacPrefsWindow::open(self.mtm, &next_settings, true) {
+                    } else if let Ok(pw) = open_preferences(self.mtm, &next_settings, &self.audio, &self.tray) {
                         self.prefs_win = Some(pw);
                     }
                 }
@@ -905,17 +1134,19 @@ impl MacProductionRuntime {
                     // Skip redundant resume boundary inside apply_settings_update when outcome carries
                     // the exact capture-time `(r_ts, r_seq)` below!
                     let prev_paused_before_apply = self.settings.paused;
+                    if self.settings.species_id != next_settings.species_id {
+                        self.prev_pet_dirty = None;
+                    }
                     self.settings = next_settings;
                     self.settings.sanitize();
+                    self.audio.apply_settings(&self.settings);
                     if self.persist_settings {
                         if let Err(err) = save_settings(&self.settings) {
-                            eprintln!("[PawCursor] Failed to save settings: {err}");
+                            eprintln!("[TailKitty] Failed to save settings: {err}");
                         }
                     }
                     self.ctrl.update_settings(self.settings.clone());
-                    self.layout.update_pet_scale(self.settings.size);
-                    self.audio
-                        .set_config(self.settings.sound_enabled, self.settings.volume);
+                    self.layout.update_render_scale(self.settings.size * RENDER_SCALE);
                     self.tray.sync_settings(&self.settings);
                     if let Some(pw) = self.prefs_win.as_mut() {
                         pw.sync_external_settings(&self.settings);
@@ -1002,6 +1233,21 @@ impl MacProductionRuntime {
                 }
                 frame_events.extend(inj);
             } else {
+                // Hardware events own the entire interval across transitions.
+                // Never infer a release during a drag, replay through a resume,
+                // or transplant a sample across display/lifecycle boundaries.
+                if let (Some(mid), Some(end)) = (mid_frame_hover, live_pt_on_cur_display) {
+                    if active_input && os_drained.is_empty() && !need_epoch_reset
+                        && !overflow_epoch_reset && !self.was_stopped
+                        && !ctrl_outcome.saw_pause_transition && NSEvent::pressedMouseButtons() == 0
+                    {
+                        append_hover_samples(
+                            &mut frame_events, mid, end, cursor_obs_ms, cursor_obs_seq,
+                            self.cur_display_key,
+                        );
+                        self.last_input_at = Instant::now();
+                    }
+                }
                 for ev in os_drained {
                     match ev {
                         OsPointerEvent::Move {
@@ -1125,9 +1371,7 @@ impl MacProductionRuntime {
             });
             if !saw_surviving_move {
                 if let Some((qx, qy)) = live_pt_on_cur_display {
-                    if (qx - self.last_cursor.0).abs() > 0.25
-                        || (qy - self.last_cursor.1).abs() > 0.25
-                    {
+                    if cursor_moved(self.last_cursor, (qx, qy)) {
                         if active_input {
                             self.last_input_at = Instant::now();
                             let held = is_primary_mouse_button_down();
@@ -1199,11 +1443,13 @@ impl MacProductionRuntime {
                 is_grabbing: self.ctrl.is_grabbing(),
                 pet_speed_px_s: pet_speed,
                 recent_input_age_sec: self.last_input_at.elapsed().as_secs_f64(),
-                display_refresh_hz: self.display_hz,
+                display_refresh_hz: tracking_hz(self.display_hz),
             });
             out_tier = tier;
+            self.tracking_activity.set_active(tier == FrameTier::Active);
 
             if entered_stopped {
+                self.audio.release_for_suspend();
                 self.was_stopped = true;
                 self.timeline.reset_drag();
                 self.ctrl.cancel_all_transient_interactions_silent();
@@ -1216,13 +1462,11 @@ impl MacProductionRuntime {
                 }
                 self.remote_hit_win.set_visible(false);
                 self.remote_hit_win.release_idle_buffers();
-                self.audio.release_for_suspend();
                 self.bg_target_alpha_bits = [None; MAX_BG_FX_SLOTS];
                 self.prev_pet_dirty = None;
                 self.buffers_dirty_on_resume = true;
             }
 
-            self.audio.poll_lifecycle();
             if tier == FrameTier::Stopped {
                 // P1-08: Continue polling retired IOSurface reclamation while Stopped!
                 self.pet_win.poll_reclaim();
@@ -1236,6 +1480,7 @@ impl MacProductionRuntime {
             let mut step_events = filtered_events;
             if self.was_stopped {
                 self.was_stopped = false;
+                self.audio.resume();
                 self.timeline.resync_clock(now_ms);
                 // P2-08 & P1-R11-01: Cursor-target-only resync on resume (never synthesizes drag!)
                 append_resume_cursor_sync(
@@ -1271,6 +1516,9 @@ impl MacProductionRuntime {
             }
 
             // 6. Unified chronological input + bounded <= 50ms simulation stepping (`P1-R2-01`)
+            if let Some(trace) = &mut self.observation {
+                trace.sample(&step_events);
+            }
             let (pose, mut sound_events) =
                 self.timeline
                     .step_chronological(&mut self.ctrl, step_events, now_ms, active_input);
@@ -1288,17 +1536,16 @@ impl MacProductionRuntime {
             let sim_now_ms = self.timeline.sim_clock_ms();
             self.last_has_speech_bubble = pose.vfx.speech_bubble.is_some();
 
-            let species = resolve_species_str(&self.settings.species_id);
-            let render_scale = self.ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = self.ctrl.y + 8.0 * render_scale;
+            let render_scale = self.ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = self.ctrl.y;
             let plan = self.layout.plan_frame(
                 &pose,
                 self.ctrl.facing_angle,
-                species,
+                self.settings.species(),
                 self.ctrl.x,
                 ground_world_y,
                 render_scale,
-                self.settings.size * 1.3,
+                self.settings.size * RENDER_SCALE,
                 self.scale,
                 dt_wall,
                 true,
@@ -1322,6 +1569,7 @@ impl MacProductionRuntime {
                 )?;
             }
             let raster_t0 = Instant::now();
+            self.last_before_raster_us = raster_t0.duration_since(frame_start).as_secs_f64() * 1e6;
             if let Some(d) = self.prev_pet_dirty {
                 self.pet_buf.clear_transparent_rect(d);
             } else {
@@ -1340,7 +1588,7 @@ impl MacProductionRuntime {
             let mut opts = RenderPetOptions::new(
                 &pose,
                 self.ctrl.facing_angle,
-                species,
+                self.settings.species(),
                 self.ctrl.x - plan.pet_rect.x,
                 ground_world_y - plan.pet_rect.y,
                 render_scale,
@@ -1348,7 +1596,6 @@ impl MacProductionRuntime {
             opts.surface_origin = (plan.pet_rect.x, plan.pet_rect.y);
             opts.render_world_hit_ticks = plan.render_world_hit_local;
             opts.custom_primary_color = self.settings.custom_primary_color.as_deref();
-            opts.custom_secondary_color = self.settings.custom_secondary_color.as_deref();
             opts.custom_eye_color = self.settings.custom_eye_color.as_deref();
             let rres = self.renderer.render(&mut self.pet_buf, &opts);
             self.last_raster_us = raster_t0.elapsed().as_secs_f64() * 1e6;
@@ -1435,6 +1682,9 @@ impl MacProductionRuntime {
                 }
             }
 
+            if let Some(trace) = &mut self.observation {
+                trace.submit_start_ms = macos_uptime_ms();
+            }
             let (pet_oc, pet_timing) = self.pet_win.present(
                 self.epoch,
                 plan.pet_rect,
@@ -1462,6 +1712,7 @@ impl MacProductionRuntime {
                     rh.progress,
                     render_scale,
                     (rh.rect.x, rh.rect.y),
+                    self.ctrl.facing_angle,
                 );
                 let _ = self.remote_hit_win.present(
                     self.epoch,
@@ -1482,6 +1733,11 @@ impl MacProductionRuntime {
             Ok(())
         })?;
 
+        // All panels have finished committing. Also poll on early-return
+        // frames (idle or paused), before waiting for the next deadline.
+        if poll_live_os {
+            autoreleasepool(|_| self.session_poll.after_frame());
+        }
         Ok(out_tier)
     }
 
@@ -1565,9 +1821,12 @@ pub struct U2LeakBenchReport {
     pub samples: Vec<U2LeakBenchSample>,
 }
 
+// Nine existing control changes plus a switch and level for each individual sound.
+const U2_DELTAS_PER_CYCLE: usize = 9 + 2 * paw_core::controller::SoundKind::ALL.len();
+
 /// M4/M5 Exit Gate Benchmark (Round 4 hardened — production activation & tri-state session provenance):
 /// - Opens the real AppKit U2 Preferences Window with production `activate_app = true`, exercises
-///   ACTUAL control actions verifying emitted `PrefsEvent::Delta` counts (`>= 3 * total_cycles`),
+///   ACTUAL control actions verifying emitted `PrefsEvent::Delta` counts for all controls,
 ///   and closes via user-driven `performClose:` -> `windowWillClose:`!
 /// - Preserves full tri-state CoreGraphics `OsSessionLockState` (`locked | unlocked | unavailable`)
 ///   counts across pre-run, all cycles, and post-run (`P1-R3-02`) so `Unavailable` observations can
@@ -1671,7 +1930,7 @@ pub fn run_macos_u2_leak_bench(measured_cycles: usize) -> Result<U2LeakBenchRepo
     let steady_delta_mib = final_mib - after_warmup_mib;
     let steady_kib_per_cycle = (steady_delta_mib * 1024.0) / (measured_cycles.max(1) as f64);
     let delta_from_baseline_mib = final_mib - baseline_mib;
-    let exercised_real_controls = control_change_events_total >= total_cycles * 3;
+    let exercised_real_controls = control_change_events_total == total_cycles * U2_DELTAS_PER_CYCLE;
     let exercised_user_perform_close = saw_user_close_count == total_cycles;
     let passed = exercised_real_controls
         && exercised_user_perform_close
@@ -1717,6 +1976,8 @@ pub struct M4SmokeReport {
     pub requested_duration_secs: f64,
     pub presenter_default: String,
     pub display_refresh_hz: u32,
+    pub app_initialization_ms: f64,
+    pub startup_event_pump_ms: f64,
     pub cross_process_single_instance_blocked: bool,
     pub tray_initialized: bool,
     pub hotkeys_registered: usize,
@@ -1732,12 +1993,24 @@ pub struct M4SmokeReport {
     pub audio_silence_drops: u64,
     pub audio_device_change_drops: u64,
     pub audio_device_switch_drop_delta: u64,
+    pub audio_device_switch_reopens: usize,
+    pub audio_cold_trigger_ack_ms: f64,
+    pub audio_switch_request_times_ms: Vec<f64>,
+    pub audio_switch_ack_times_ms: Vec<f64>,
+    pub audio_dropped_commands: u64,
     pub audio_suspend_drops: u64,
     pub audio_pause_suspend_drop_delta: u64,
     pub audio_xrun_notifications: u64,
     pub audio_auto_reroutes: u64,
     pub audio_dropped_on_pause: bool,
+    pub active_target_hz: u32,
+    pub active_attempted_frames: u64,
     pub active_submitted_frames: u64,
+    pub active_missed_refresh_deadlines: u64,
+    pub active_submit_times_ms: Vec<f64>,
+    pub active_first_submit_ms: f64,
+    pub active_submit_intervals: crate::LatencyStatsUs,
+    pub active_longest_gap_ms: f64,
     pub active_elapsed_secs: f64,
     pub measured_active_hz: f64,
     pub idle_sit_submitted_frames: u64,
@@ -1762,6 +2035,18 @@ pub struct M4SmokeReport {
     pub phys_footprint_mib: f64,
 }
 
+// End the benchmark sweep in front of the resting paws. Dropping the cursor
+// on the root makes the black cat orbit it again after 500 ms of stillness,
+// just as the low-power sampling interval would begin.
+fn benchmark_rest_target(ctrl: &PetController) -> (f64, f64) {
+    let reach = ctrl.cat_follow_reach();
+    let angle = paw_core::types::Direction8::DownLeft.angle_rad();
+    (
+        ctrl.x + reach * angle.cos(),
+        ctrl.y + reach * angle.sin() * paw_core::rig3d::sin_pitch(),
+    )
+}
+
 /// Rigorous Production-Path M4 Live Smoke Verification (`P1-R2-09`):
 /// - Exercises the **EXACT** `MacProductionRuntime::tick_once()` production loop (zero duplicated
 ///   scripted render loop, zero self-confirming assertions!)
@@ -1780,8 +2065,6 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         2.0
     };
     let mtm = MainThreadMarker::new().ok_or_else(|| "Must run on macOS main thread".to_string())?;
-    let _app = init_macos_accessory_app(mtm);
-
     // 1. REAL separate child-process single-instance lock verification
     let smoke_lock_path =
         std::env::temp_dir().join(format!("pawcursor_m4_smoke_{}.lock", std::process::id()));
@@ -1794,10 +2077,15 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         .map_err(|e| format!("spawn child lock check failed: {e}"))?;
     let cross_process_single_instance_blocked = child_status.code() == Some(42);
 
+    // Account for application launch separately from the external lock test.
+    let init_start = Instant::now();
+    let _app = init_macos_accessory_app(mtm);
     let mut settings = PetSettings::default();
     settings.sound_enabled = true;
     settings.volume = 0.04;
-    settings.idle_sleep_seconds = 0.5;
+    // Allow the meow stream three silent seconds before the first sleep purr.
+    // The black cat now counts idle time during its turn toward the pointer.
+    settings.idle_sleep_seconds = 2.5;
     settings.show_pointer_dot = false;
 
     let primary = primary_display_info(mtm);
@@ -1812,8 +2100,8 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         false,
         Some((cx0, cy0)),
     )?;
-    let audio_lazy_at_start = !rt.audio.is_stream_open();
-    let audio_device_watcher_registered = rt.audio.is_device_watcher_registered();
+    let app_initialization_ms = init_start.elapsed().as_secs_f64() * 1000.;
+    let startup_event_pump_ms = rt.startup_event_pump_ms;
     let presenter_default = match rt.pet_win.presenter_kind() {
         MacPresenterKind::CgImage => "cgimage",
         MacPresenterKind::IoSurface => "iosurface",
@@ -1828,12 +2116,18 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
     let stop_ms = (350.0 * scale_t).round() as u64;
 
     // Phase A: Real production Active chase + audio open + guaranteed device-change invalidation & reopen
-    let active_t0 = Instant::now();
+    let active_target_hz = tracking_hz(rt.display_hz);
+    let mut active_attempted_frames = 0;
+    let mut active_missed_refresh_deadlines = 0;
+    let mut active_submit_times_ms = Vec::with_capacity(
+        (active_ms * u64::from(active_target_hz)).div_ceil(1000) as usize + 1,
+    );
+    let mut probe = AudioProbe::new(active_ms);
+    let mut clock = FrameClock::new();
+    let active_t0 = clock.origin();
+    let start_ms = macos_uptime_ms();
     let sub_before_active = rt.pet_win.telemetry().submitted_frames;
     rt.ctrl.trigger_meow(false);
-    let mut injected_device_switch = false;
-    let mut audio_device_switch_drop_delta = 0u64;
-    let mut device_switch_reopened = false;
     while active_t0.elapsed() < Duration::from_millis(active_ms) {
         let f0 = Instant::now();
         let ang = active_t0.elapsed().as_secs_f64() * 6.0;
@@ -1852,51 +2146,57 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         if tier != FrameTier::Active {
             return Err(format!("Expected Active tier during Phase A, got {tier:?}"));
         }
-        // P1-R2-09: Trigger forced device invalidation deterministically once stream is live
-        // (never gated on an arbitrary iteration count!) and measure exact drop + reopen deltas.
-        if !injected_device_switch && rt.audio.is_stream_open() {
-            injected_device_switch = true;
-            let drops_before = rt.audio.telemetry().device_change_drops;
-            let opens_before = rt.audio.telemetry().open_successes;
+        active_attempted_frames += 1;
+        if rt.last_pet_submitted {
+            active_submit_times_ms.push(rt.last_present_done_ms - start_ms);
+        }
+        // An invalidation is injected, but every stream and callback is real.
+        // The next normal tick drains the meow. Never synthesize a second frame.
+        if probe.observe(rt.audio.status(), macos_uptime_ms() - start_ms) {
             rt.audio.notify_device_change();
-            rt.audio.poll_lifecycle();
-            audio_device_switch_drop_delta = rt
-                .audio
-                .telemetry()
-                .device_change_drops
-                .saturating_sub(drops_before);
             rt.ctrl.trigger_meow(false);
-            let _ = rt.tick_once(Some(Vec::new()), false)?;
-            device_switch_reopened = rt.audio.telemetry().open_successes > opens_before;
         }
-        if let Some(iv) = rt.sched.frame_interval() {
-            let rem = iv.saturating_sub(f0.elapsed());
-            if !rem.is_zero() {
-                std::thread::sleep(rem);
-            }
-        }
+        let iv = rt.sched.frame_interval().ok_or("Phase A tracking suspended")?;
+        active_missed_refresh_deadlines += rt.wait_for_frame(&mut clock, f0, iv);
     }
-    let active_elapsed_secs = active_t0.elapsed().as_secs_f64().max(1e-4);
+    let active_duration = active_t0.elapsed();
+    active_missed_refresh_deadlines += clock.terminal_misses(active_duration);
+    let active_elapsed_secs = active_duration.as_secs_f64();
     let active_submitted_frames = rt
         .pet_win
         .telemetry()
         .submitted_frames
         .saturating_sub(sub_before_active);
     let measured_active_hz = (active_submitted_frames as f64) / active_elapsed_secs;
-    let audio_opens_phase_a = rt.audio.telemetry().open_successes;
+    if active_submit_times_ms.len() as u64 != active_submitted_frames
+        || active_submitted_frames < 2
+        || active_submitted_frames > active_attempted_frames
+    {
+        return Err("Missing or inconsistent native window submission times in Phase A".into());
+    }
+    let mut intervals: Vec<_> = active_submit_times_ms
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]) * 1000.0)
+        .collect();
+    let active_longest_gap_ms = intervals.iter().copied().fold(0.0, f64::max) / 1000.0;
+    let active_submit_intervals = crate::compute_stats(&mut intervals);
+    let after_a = rt.audio.status();
+    let audio_lazy_at_start = after_a.lazy_at_start;
+    let audio_device_watcher_registered = after_a.watcher_registered;
+    let audio_opens_phase_a = after_a.telemetry.open_successes;
+    let device_switch_reopened = probe.complete();
+    let audio_device_switch_drop_delta = probe.drops;
 
     // Phase B: Settle naturally into Sit -> measure REAL production IdleSit (~20 Hz) via submitted frames!
+    let (x, y) = benchmark_rest_target(&rt.ctrl);
     let ts_settle = macos_uptime_ms();
     let _ = rt.tick_once(
         Some(vec![TimestampedPointerEvent {
             ts_ms: ts_settle,
             capture_seq: 0,
             display_key: Some(rt.cur_display_key),
-            capture_pos: Some((rt.ctrl.x, rt.ctrl.y)),
-            kind: PointerInputKind::Move {
-                x: rt.ctrl.x,
-                y: rt.ctrl.y,
-            },
+            capture_pos: Some((x, y)),
+            kind: PointerInputKind::Move { x, y },
         }]),
         false,
     )?;
@@ -1983,17 +2283,18 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         .submitted_frames
         .saturating_sub(sub_before_sleep);
     let measured_deep_sleep_hz = (deep_sleep_submitted_frames as f64) / deep_sleep_elapsed_secs;
-    let opens_after_bc = rt.audio.telemetry().open_successes;
+    let opens_after_bc = rt.audio.status().telemetry.open_successes;
     let audio_opens_phase_bc = opens_after_bc.saturating_sub(audio_opens_phase_a);
 
     // Phase D: Ensure a live stream is active BEFORE Pause so we verify an ACTUAL suspend drop delta (`P1-R2-09`)!
-    if !rt.audio.is_stream_open() {
+    if !rt.audio.status().stream_open {
         rt.ctrl.trigger_meow(false);
         let _ = rt.tick_once(Some(Vec::new()), false)?;
     }
-    let opens_after_d = rt.audio.telemetry().open_successes;
+    let before_pause = wait_for_live_audio(&rt.audio, "before Pause")?;
+    let opens_after_d = before_pause.telemetry.open_successes;
     let audio_opens_phase_d = opens_after_d.saturating_sub(opens_after_bc);
-    let suspend_drops_before_pause = rt.audio.telemetry().suspend_drops;
+    let suspend_drops_before_pause = before_pause.telemetry.suspend_drops;
     let mut paused_settings = rt.settings.clone();
     paused_settings.paused = true;
     rt.apply_settings_update(paused_settings);
@@ -2008,12 +2309,12 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         .telemetry()
         .submitted_frames
         .saturating_sub(sub_before_stop);
-    let audio_pause_suspend_drop_delta = rt
-        .audio
-        .telemetry()
+    let paused = rt.audio.status();
+    let audio_pause_suspend_drop_delta = paused
+        .telemetry
         .suspend_drops
         .saturating_sub(suspend_drops_before_pause);
-    let audio_dropped_on_pause = !rt.audio.is_stream_open() && audio_pause_suspend_drop_delta >= 1;
+    let audio_dropped_on_pause = !paused.stream_open && audio_pause_suspend_drop_delta >= 1;
 
     // Phase E: Resume -> spawn an IN-FLIGHT far middle-click ripple at size=1.0, grow live to size=2.5,
     // tick REAL production path, and read ACTUAL allocated `ripple_bufs` logical width (`P1-R2-07` & `P1-R2-09`)!
@@ -2024,8 +2325,8 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
     let resume_ts = macos_uptime_ms();
     rt.bump_display_epoch(resume_ts, (cx0, cy0), Some((resume_ts, None)));
 
-    // Spawn middle-click ripple 55px right of pet (within 58px strike reach -> fires immediately,
-    // while its 165px max bounds extend past pet_rect's right edge -> allocated into a WorldFx bg slot!)
+    // A middle click in reach starts the windup. Wait for the actual two-paw contact
+    // before resizing, so this exercises an occupied background slot.
     let ts_rip = macos_uptime_ms();
     let rip_x = rt.ctrl.x + 55.0;
     let rip_y = rt.ctrl.y;
@@ -2043,6 +2344,23 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         }]),
         false,
     )?;
+    if rt.ctrl.get_active_clip() != paw_core::types::ClipId::BothPaws || !rt.ctrl.click_ripples.is_empty() {
+        return Err("Expected a two-paw windup before the middle-click ripple".into());
+    }
+    let contact_deadline = Instant::now() + Duration::from_millis(300);
+    while rt.ctrl.click_ripples.is_empty() && Instant::now() < contact_deadline {
+        std::thread::sleep(Duration::from_millis(8));
+        let _ = rt.tick_once(Some(Vec::new()), false)?;
+    }
+    let Some(ripple) = rt.ctrl.click_ripples.first().copied() else {
+        return Err("Middle-click contact did not produce a ripple".into());
+    };
+    let initial_ripple_width = rt
+        .ripple_bufs
+        .iter()
+        .map(|b| b.logical_width())
+        .max()
+        .unwrap_or(0);
     // Grow live to size=2.5 while that EXACT ripple is in flight!
     let mut grown = rt.settings.clone();
     grown.size = 2.5;
@@ -2055,9 +2373,19 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         .map(|b| b.logical_width())
         .max()
         .unwrap_or(0);
-    let audio_opens_phase_e = rt
-        .audio
-        .telemetry()
+    let grown_scale = rt.settings.size * RENDER_SCALE;
+    if !rt
+        .ctrl
+        .click_ripples
+        .iter()
+        .any(|r| r.started_at == ripple.started_at)
+        || live_resize_allocated_ripple_buf_w <= initial_ripple_width
+        || (live_resize_allocated_ripple_buf_w as f64) < click_ripple_max_bounds(&ripple, grown_scale).width
+    {
+        return Err("Active ripple did not survive the size change in a large enough surface".into());
+    }
+    let audio_opens_phase_e = wait_for_live_audio(&rt.audio, "after Resume")?
+        .telemetry
         .open_successes
         .saturating_sub(opens_after_d);
 
@@ -2091,14 +2419,16 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
             duration: 0.5,
             scale_mult: 1.0,
         };
-        let rip_rect = LogicalRect::centered(cx0, cy0, 180.0, 120.0);
-        rt.ripple_bufs[1].resize_if_needed(180, 120, rt.scale);
+        let render_scale = rt.settings.size * RENDER_SCALE;
+        let (rw, rh) = rt.layout.ripple_surface_size();
+        let rip_rect = LogicalRect::centered(cx0, cy0, rw as f64, rh as f64);
+        rt.ripple_bufs[1].resize_if_needed(rw, rh, rt.scale);
         rt.ripple_bufs[1].clear_transparent();
         render_click_ripples(
             &mut rt.ripple_bufs[1],
             &[rip],
             sim_now,
-            1.3,
+            render_scale,
             rip_rect.x,
             rip_rect.y,
         );
@@ -2113,7 +2443,12 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         // Ensure pet window is centered right over (cx0, cy0)
         let _ = rt.pet_win.present(
             rt.epoch,
-            LogicalRect::centered(cx0, cy0, 192.0, 192.0),
+            LogicalRect::centered(
+                cx0,
+                cy0,
+                rt.pet_buf.logical_width() as f64,
+                rt.pet_buf.logical_height() as f64,
+            ),
             rt.scale,
             SubmissionPlan::Full,
             Some(&rt.pet_buf),
@@ -2126,8 +2461,9 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
             &mut rt.remote_hit_buf,
             (cx0, cy0),
             0.35,
-            1.3,
+            render_scale,
             (hit_rect.x, hit_rect.y),
+            rt.ctrl.facing_angle,
         );
         let _ = rt.remote_hit_win.present(
             rt.epoch,
@@ -2158,7 +2494,7 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         let emitted = prefs.exercise_real_control_actions(1);
         prefs.perform_user_close();
         pump_macos_events_nonblocking(mtm);
-        u2_ok = prefs.is_closed() && emitted >= 3;
+        u2_ok = prefs.is_closed() && emitted == U2_DELTAS_PER_CYCLE;
         prefs.close_and_release();
         drop(prefs);
         Ok(())
@@ -2168,7 +2504,7 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
     let hotkeys_registered = rt.hotkeys.registered_count();
     let display_refresh_hz = rt.display_hz;
     let display_epoch_final = rt.epoch.0;
-    let audio_tel = rt.audio.telemetry();
+    let audio_tel = rt.audio.status().telemetry;
     let phys_footprint_mib = crate::process_phys_footprint_mib()?;
 
     rt.shutdown();
@@ -2182,6 +2518,9 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         && audio_device_watcher_registered
         && audio_tel.open_successes >= 3
         && audio_tel.open_failures == 0
+        && audio_tel.dropped_commands == 0
+        && audio_opens_phase_a == 1 + probe.ack_times_ms.len() as u64
+        && audio_opens_phase_e >= 1
         && audio_tel.silence_drops >= 1
         && audio_device_switch_drop_delta >= 1
         && device_switch_reopened
@@ -2212,7 +2551,8 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         return Err(format!(
             "M4 smoke gate failed: lock={cross_process_single_instance_blocked}, presenter={presenter_default}, \
              hotkeys={hotkeys_registered}, audio_lazy={audio_lazy_at_start}, watcher={audio_device_watcher_registered}, \
-             audio_tel={audio_tel:?}, dev_drop_delta={audio_device_switch_drop_delta}, dev_reopen={device_switch_reopened}, \
+             audio_tel={audio_tel:?}, probe={probe:?}, dev_reopen={device_switch_reopened}, \
+             missed={active_missed_refresh_deadlines}, gap_ms={active_longest_gap_ms:.2}, \
              pause_drop_delta={audio_pause_suspend_drop_delta}, dropped_pause={audio_dropped_on_pause}, epoch={display_epoch_final}, \
              hz=({measured_active_hz:.1}/{measured_idle_sit_hz:.1}/{measured_deep_sleep_hz:.1}), \
              stopped_sub={stopped_submitted_frames}, alloc_rip_w={live_resize_allocated_ripple_buf_w}, \
@@ -2226,6 +2566,8 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         requested_duration_secs: dur_clamped,
         presenter_default,
         display_refresh_hz,
+        app_initialization_ms,
+        startup_event_pump_ms,
         cross_process_single_instance_blocked,
         tray_initialized: true,
         hotkeys_registered,
@@ -2241,12 +2583,24 @@ pub fn run_macos_m4_smoke(duration_secs: f64) -> Result<M4SmokeReport, String> {
         audio_silence_drops: audio_tel.silence_drops,
         audio_device_change_drops: audio_tel.device_change_drops,
         audio_device_switch_drop_delta,
+        audio_device_switch_reopens: probe.ack_times_ms.len(),
+        audio_cold_trigger_ack_ms: probe.cold_ack_ms.unwrap(),
+        audio_switch_request_times_ms: probe.request_times_ms,
+        audio_switch_ack_times_ms: probe.ack_times_ms,
+        audio_dropped_commands: audio_tel.dropped_commands,
         audio_suspend_drops: audio_tel.suspend_drops,
         audio_pause_suspend_drop_delta,
         audio_xrun_notifications: audio_tel.xrun_notifications,
         audio_auto_reroutes: audio_tel.auto_reroutes,
         audio_dropped_on_pause,
+        active_target_hz,
+        active_attempted_frames,
         active_submitted_frames,
+        active_missed_refresh_deadlines,
+        active_first_submit_ms: active_submit_times_ms[0],
+        active_submit_times_ms,
+        active_submit_intervals,
+        active_longest_gap_ms,
         active_elapsed_secs,
         measured_active_hz,
         idle_sit_submitted_frames,
@@ -2298,6 +2652,8 @@ pub struct M5ActiveTierMetrics {
     pub attempted_frames: usize,
     pub submitted_frames: u64,
     pub expected_frames_at_refresh: usize,
+    pub target_hz: u32,
+    pub expected_frames_at_target: usize,
     pub attempted_skip_ratio: f64,
     pub missed_refresh_deadlines: u64,
     pub elapsed_secs: f64,
@@ -2306,10 +2662,14 @@ pub struct M5ActiveTierMetrics {
     pub raster: crate::LatencyStatsUs,
     pub pixel_export_submitted: crate::LatencyStatsUs,
     pub present_api_submitted: crate::LatencyStatsUs,
-    pub synthetic_inject_to_present_p50_ms: f64,
-    pub synthetic_inject_to_present_p95_ms: f64,
-    pub synthetic_inject_to_present_p99_ms: f64,
-    pub synthetic_inject_to_present_mean_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synthetic_inject_to_present_p50_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synthetic_inject_to_present_p95_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synthetic_inject_to_present_p99_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synthetic_inject_to_present_mean_ms: Option<f64>,
     pub initial_phys_footprint_mib: f64,
     pub final_phys_footprint_mib: f64,
     pub peak_phys_footprint_mib: f64,
@@ -2407,30 +2767,28 @@ pub struct M5PerfReport {
 
 fn bench_isolated_raster(
     label: &str,
-    species_id: &str,
     logical_px: u32,
     scale_factor: f64,
     pet_scale: f64,
     frames: usize,
 ) -> M5RasterMicroEntry {
-    let sp = resolve_species_str(species_id);
     let dyn_default = paw_core::clips::ClipEvalDynamics::default();
     let mut renderer = StickerRenderer::new();
     let mut buf = CpuFrameBuffer::new(logical_px, logical_px, scale_factor);
     renderer.preallocate_masks(buf.physical_width(), buf.physical_height());
-    let render_scale = pet_scale * 1.3;
+    let render_scale = pet_scale * RENDER_SCALE;
     let cx = (logical_px as f64) * 0.5;
     let cy = (logical_px as f64) * 0.62;
     let warm_pose = paw_core::clips::evaluate_clip_pose(
         paw_core::types::ClipId::Run,
         0.25,
-        sp,
+        &BLACK_CAT,
         &dyn_default,
     );
     let warm_opts = RenderPetOptions::new(
         &warm_pose,
         paw_core::types::Direction8::DownRight.angle_rad(),
-        sp,
+        &BLACK_CAT,
         cx,
         cy,
         render_scale,
@@ -2448,13 +2806,13 @@ fn bench_isolated_raster(
         let pose = paw_core::clips::evaluate_clip_pose(
             paw_core::types::ClipId::Run,
             phase,
-            sp,
+            &BLACK_CAT,
             &dyn_default,
         );
         let opts = RenderPetOptions::new(
             &pose,
             paw_core::types::Direction8::DownRight.angle_rad(),
-            sp,
+            &BLACK_CAT,
             cx,
             cy,
             render_scale,
@@ -2472,7 +2830,7 @@ fn bench_isolated_raster(
     let raster = crate::compute_stats(&mut times_us);
     M5RasterMicroEntry {
         label: label.to_string(),
-        species_id: species_id.to_string(),
+        species_id: BLACK_CAT_ID.to_owned(),
         logical_px,
         scale_factor,
         pet_scale,
@@ -2484,10 +2842,350 @@ fn bench_isolated_raster(
     }
 }
 
+/// Keep stage timings for slow ticks only. Collection never performs I/O
+/// or changes the scheduler, and includes work following the pet submission.
+#[derive(Serialize)]
+struct FollowDelay {
+    frame: usize,
+    missed: u64,
+    wake_us: f64,
+    pump_us: f64,
+    input_and_layout_us: f64,
+    raster_us: f64,
+    export_us: f64,
+    present_us: f64,
+    geometry_us: f64,
+    assignment_us: f64,
+    commit_us: f64,
+    flush_us: f64,
+    tick_us: f64,
+}
+
+/// Window submission times, independent of the synthetic sample clock.
+/// These do not measure scanout or end-to-end HID latency.
+#[derive(Serialize)]
+pub struct FollowReport {
+    display_phase: Option<DisplayPhase>,
+    input_source: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    observations: Vec<Observation>,
+    species_id: String,
+    provenance: crate::provenance::ExeProvenance,
+    start_uptime_ms: f64,
+    display_hz: u32,
+    run_frames: usize,
+    active_chase: M5ActiveTierMetrics,
+    submit_intervals: crate::LatencyStatsUs,
+    longest_gap_ms: f64,
+    submit_times_ms: Vec<f64>,
+    slow_frames: Vec<FollowDelay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_switches: Option<AudioProbe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_audio: Option<LiveAudioProbe>,
+    session_observer_samples: usize,
+    session_observer_peak_mib: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FollowAudio {
+    Off,
+    Injected,
+    Live,
+}
+
+pub fn run_follow_bench(
+    seconds: u64,
+    with_audio: bool,
+    live: bool,
+    species_id: &str,
+    input: FollowInput,
+) -> Result<FollowReport, String> {
+    if paw_core::species::species_by_id(species_id).is_none() {
+        return Err(format!("Unknown follow benchmark species {species_id}"));
+    }
+    let mode = match (with_audio, live) {
+        (false, false) => FollowAudio::Off,
+        (true, false) => FollowAudio::Injected,
+        (false, true) => FollowAudio::Live,
+        (true, true) => return Err("Choose either simulated or live audio changes".into()),
+    };
+    if !(1..=120).contains(&seconds) {
+        return Err("--follow-bench-secs must be 1..=120".into());
+    }
+    let mtm = MainThreadMarker::new().ok_or("Tracking requires the main thread")?;
+    let _app = init_macos_accessory_app(mtm);
+    let bounds = primary_display_info(mtm).logical_bounds;
+    let center = (bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5);
+    let mut settings = PetSettings::default();
+    settings.switch_species(species_id);
+    if mode != FollowAudio::Off {
+        settings.sound_enabled = true;
+        settings.volume = 0.02;
+    }
+    let mut rt = MacProductionRuntime::new(
+        mtm,
+        settings,
+        default_macos_presenter_kind(),
+        false,
+        false,
+        (input != FollowInput::Mouse).then_some(center),
+    )?;
+    let result = measure_active_chase(&mut rt, center, Duration::from_secs(seconds), true, mode, input);
+    if input != FollowInput::Synthetic && result.is_ok() {
+        // Keep the last image visible for the independent observer, outside
+        // the timed measurement. No extra ticks or submissions are produced.
+        autoreleasepool(|_| {
+            dispatch_events(mtm, Duration::from_millis(100));
+        });
+    }
+    rt.shutdown();
+    result
+}
+
+fn measure_active_chase(
+    rt: &mut MacProductionRuntime,
+    (cx0, cy0): (f64, f64),
+    duration: Duration,
+    live_session: bool,
+    audio_mode: FollowAudio,
+    input: FollowInput,
+) -> Result<FollowReport, String> {
+    let synthetic = input != FollowInput::Mouse;
+    let trace = input != FollowInput::Synthetic;
+    // Approach the measurement path at the actual refresh rate. An unpaced
+    // warmup looks like a violently shaken mouse to the stroke recognizer.
+    let mut warmup = FrameClock::new();
+    let display_hz = rt.display_hz;
+    let hz = tracking_hz(display_hz);
+    // Give an optional single-window display observer time to attach.
+    // The live path never injects events, including during warm-up.
+    let warm_frames = if trace { hz as usize * 2 } else { 12 };
+    let mut moving = 0;
+    for i in 0..warm_frames + hz as usize * 12 {
+        let f0 = Instant::now();
+        let ang = (i as f64 - warm_frames as f64) * 5.0 / f64::from(hz);
+        let before = rt.last_cursor;
+        let events = input.event((cx0, cy0), ang, macos_uptime_ms(), rt.cur_display_key);
+        let tier = rt.tick_once(events, live_session)?;
+        if trace && i == 0 {
+            eprintln!("PET_WINDOW {}", rt.pet_win.window_number());
+        }
+        if !synthetic {
+            moving = if tier == FrameTier::Active && cursor_moved(before, rt.last_cursor) {
+                moving + 1
+            } else {
+                0
+            };
+        }
+        let interval = rt.sched.frame_interval().ok_or("Tracking suspended during warmup")?;
+        rt.wait_for_frame(&mut warmup, f0, interval);
+        if i + 1 >= warm_frames && (synthetic || moving >= 6) {
+            break;
+        }
+        if warmup.origin().elapsed() > Duration::from_secs(12) {
+            return Err("No sustained pointer motion during warmup".into());
+        }
+    }
+    if !synthetic && moving < 6 {
+        return Err("No live pointer movement".into());
+    }
+
+    // Same scheduler, rendering and window submission as the desktop.
+    let reserve = (duration.as_secs_f64() * f64::from(hz)).ceil() as usize + 1;
+    let mut submits = Vec::with_capacity(reserve);
+    let mut slow_frames = Vec::with_capacity(reserve);
+    let mut observations = if trace { Vec::with_capacity(reserve) } else { Vec::new() };
+    let mut run_frames = 0;
+    let mut raster_us = Vec::with_capacity(reserve);
+    let mut pixel_export_us = Vec::with_capacity(reserve);
+    let mut present_api_us = Vec::with_capacity(reserve);
+    let mut synthetic_inject_to_present_us = Vec::with_capacity(reserve);
+    let mut periodic_fp = Vec::with_capacity(reserve / 20 + 2);
+    let mut attempted_frames = 0usize;
+    let mut missed_refresh_deadlines = 0u64;
+    let initial_fp = crate::process_phys_footprint_mib()?;
+    let mut peak_fp = initial_fp;
+    periodic_fp.push(initial_fp);
+    let sub_before_active = rt.pet_win.telemetry().submitted_frames;
+    let cpu_before_active = crate::process_cpu_time_sec()?;
+    let mut audio_switches = (audio_mode == FollowAudio::Injected)
+        .then(|| AudioProbe::sustained(duration.as_secs()));
+    let mut live_audio = (audio_mode == FollowAudio::Live).then(LiveAudioProbe::default);
+    let mut clock = FrameClock::new();
+    let active_t0 = clock.origin();
+    let start_ms = macos_uptime_ms();
+    // Use the regular sound queue without replacing the running animation
+    // with a vocal clip. The default measurement remains silent.
+    let sound = paw_core::controller::SoundEvent::Vocal {
+        pitch_factor: 1.,
+        quiet: true,
+    };
+    if let Some(probe) = &mut live_audio {
+        probe.observe(rt.audio.status(), 0.);
+    }
+    if audio_mode != FollowAudio::Off {
+        rt.audio.trigger(sound);
+    }
+    while active_t0.elapsed() < duration {
+        let f0 = Instant::now();
+        let ang = f0.duration_since(active_t0).as_secs_f64() * 5.0;
+        let sample_ms = macos_uptime_ms();
+        let events = input.event((cx0, cy0), ang, sample_ms, rt.cur_display_key);
+        let previous = (rt.ctrl.x, rt.ctrl.y);
+        if trace {
+            rt.observation = Some(Observation::default());
+        }
+        let tier = rt.tick_once(events, live_session)?;
+        if tier != FrameTier::Active {
+            return Err(format!(
+                "Tracking left Active tier ({tier:?}, paused={}, locked={}, display asleep={}, system asleep={})",
+                rt.settings.paused, rt.screen_locked, rt.screens_asleep, rt.system_asleep
+            ));
+        }
+        attempted_frames += 1;
+        raster_us.push(rt.last_raster_us);
+        // P1-M5-03: Exclude non-submitted frames from presentation API & export statistics!
+        if rt.last_pet_submitted {
+            submits.push(rt.last_present_done_ms - start_ms);
+            if rt.ctrl.get_active_clip() == paw_core::types::ClipId::Run {
+                run_frames += 1;
+            }
+            pixel_export_us.push(rt.last_pixel_export_us);
+            present_api_us.push(rt.last_present_api_us);
+            if let Some(mut observation) = rt.observation.take() {
+                let moved = cursor_moved(previous, (rt.ctrl.x, rt.ctrl.y));
+                observation.finish(
+                    &rt.pet_buf,
+                    rt.last_present_done_ms,
+                    moved,
+                    rt.pet_win.content_placement_px(),
+                );
+                observations.push(observation);
+            }
+            if synthetic && rt.last_present_done_ms >= sample_ms {
+                synthetic_inject_to_present_us.push((rt.last_present_done_ms - sample_ms) * 1000.0);
+            }
+        }
+        if let Some(probe) = &mut audio_switches {
+            if probe.observe(rt.audio.status(), macos_uptime_ms() - start_ms) {
+                rt.audio.notify_device_change();
+                rt.audio.trigger(sound);
+            }
+        } else if let Some(probe) = &mut live_audio {
+            if probe.observe(rt.audio.status(), macos_uptime_ms() - start_ms) {
+                rt.audio.trigger(sound);
+            }
+        }
+        if attempted_frames % 20 == 0 {
+            if let Ok(fp) = crate::process_phys_footprint_mib() {
+                peak_fp = peak_fp.max(fp);
+                periodic_fp.push(fp);
+            }
+        }
+        if rt.display_hz != display_hz || tracking_hz(rt.display_hz) != hz {
+            return Err("Display refresh rate changed during the tracking measurement".into());
+        }
+        let iv = rt.sched.frame_interval().ok_or("Tracking suspended")?;
+        let wake_us = clock.wake_delay_us(f0, iv);
+        let tick_us = f0.elapsed().as_secs_f64() * 1e6;
+        let missed = rt.wait_for_frame(&mut clock, f0, iv);
+        missed_refresh_deadlines += missed;
+        if missed > 0 || wake_us + tick_us >= iv.as_secs_f64() * 500_000. {
+            let (geometry_us, assignment_us, commit_us, flush_us) = rt.pet_win.last_commit_times_us();
+            slow_frames.push(FollowDelay {
+                frame: attempted_frames,
+                missed,
+                wake_us,
+                pump_us: rt.last_pump_us,
+                input_and_layout_us: rt.last_before_raster_us - rt.last_pump_us,
+                raster_us: rt.last_raster_us,
+                export_us: rt.last_pixel_export_us,
+                present_us: rt.last_present_api_us,
+                geometry_us,
+                assignment_us,
+                commit_us,
+                flush_us,
+                tick_us,
+            });
+        }
+    }
+    let active_end_dur = active_t0.elapsed();
+    missed_refresh_deadlines += clock.terminal_misses(active_end_dur);
+    let active_elapsed = active_end_dur.as_secs_f64().max(1e-4);
+    let cpu_after_active = crate::process_cpu_time_sec()?;
+    let active_submitted = rt
+        .pet_win
+        .telemetry()
+        .submitted_frames
+        .saturating_sub(sub_before_active);
+    let final_fp = crate::process_phys_footprint_mib()?;
+    peak_fp = peak_fp.max(final_fp);
+    periodic_fp.push(final_fp);
+    let expected_frames_at_refresh = (active_elapsed * (rt.display_hz as f64)).round() as usize;
+    let i2p_stats = crate::compute_stats(&mut synthetic_inject_to_present_us);
+    let active_chase = M5ActiveTierMetrics {
+        attempted_frames,
+        submitted_frames: active_submitted,
+        expected_frames_at_refresh,
+        target_hz: hz,
+        expected_frames_at_target: (active_elapsed * f64::from(hz)).round() as usize,
+        attempted_skip_ratio: if attempted_frames > 0 {
+            1.0 - (active_submitted as f64) / (attempted_frames as f64)
+        } else {
+            0.0
+        },
+        missed_refresh_deadlines,
+        elapsed_secs: active_elapsed,
+        measured_hz: (active_submitted as f64) / active_elapsed,
+        cpu_ms_per_sec: ((cpu_after_active - cpu_before_active).max(0.0) * 1000.0) / active_elapsed,
+        raster: crate::compute_stats(&mut raster_us),
+        pixel_export_submitted: crate::compute_stats(&mut pixel_export_us),
+        present_api_submitted: crate::compute_stats(&mut present_api_us),
+        synthetic_inject_to_present_p50_ms: synthetic.then_some(i2p_stats.p50_us / 1000.0),
+        synthetic_inject_to_present_p95_ms: synthetic.then_some(i2p_stats.p95_us / 1000.0),
+        synthetic_inject_to_present_p99_ms: synthetic.then_some(i2p_stats.p99_us / 1000.0),
+        synthetic_inject_to_present_mean_ms: synthetic.then_some(i2p_stats.mean_us / 1000.0),
+        initial_phys_footprint_mib: initial_fp,
+        final_phys_footprint_mib: final_fp,
+        peak_phys_footprint_mib: peak_fp,
+        periodic_phys_footprint_mib: periodic_fp,
+    };
+
+    if submits.len() as u64 != active_submitted || submits.len() < 2 {
+        return Err("Incomplete window presentation timestamps".into());
+    }
+    if let Some(probe) = &audio_switches {
+        let stats = rt.audio.status().telemetry;
+        if !probe.complete() || stats.open_failures != 0 || stats.dropped_commands != 0 {
+            return Err(format!("Audio switch verification failed: {probe:?}, {stats:?}"));
+        }
+    }
+    let mut intervals: Vec<_> = submits.windows(2).map(|p| (p[1] - p[0]) * 1000.0).collect();
+    Ok(FollowReport {
+        display_phase: rt.display_phase,
+        input_source: if synthetic { "synthetic" } else { "system-pointer" },
+        observations,
+        species_id: rt.settings.species_id.clone(),
+        provenance: crate::provenance::current_exe_provenance()?,
+        start_uptime_ms: start_ms,
+        display_hz,
+        run_frames,
+        longest_gap_ms: intervals.iter().copied().fold(0.0_f64, f64::max) / 1000.0,
+        submit_intervals: crate::compute_stats(&mut intervals),
+        submit_times_ms: submits,
+        slow_frames,
+        audio_switches,
+        live_audio,
+        session_observer_samples: rt.session_poll.samples,
+        session_observer_peak_mib: rt.session_poll.peak_mib,
+        active_chase,
+    })
+}
+
 fn run_m5_presenter_suite(
     mtm: MainThreadMarker,
     presenter_kind: MacPresenterKind,
-    species_id: &str,
 ) -> Result<M5PresenterSuite, String> {
     let presenter = match presenter_kind {
         MacPresenterKind::CgImage => "cgimage",
@@ -2497,7 +3195,6 @@ fn run_m5_presenter_suite(
     let is_production_default = presenter_kind == default_macos_presenter_kind();
 
     let mut settings = PetSettings::default();
-    settings.species_id = species_id.to_string();
     settings.size = 1.0;
     settings.sound_enabled = false;
     settings.idle_sleep_seconds = 0.5;
@@ -2516,149 +3213,22 @@ fn run_m5_presenter_suite(
         Some((cx0, cy0)),
     )?;
 
-    // Warm up 12 frames before timing
-    for i in 0..12 {
-        let ang = (i as f64) * 0.2;
-        let ts = macos_uptime_ms();
-        let _ = rt.tick_once(
-            Some(vec![TimestampedPointerEvent {
-                ts_ms: ts,
-                capture_seq: 0,
-                display_key: Some(rt.cur_display_key),
-                capture_pos: Some((cx0 + ang.cos() * 140.0, cy0 + ang.sin() * 80.0)),
-                kind: PointerInputKind::Move {
-                    x: cx0 + ang.cos() * 140.0,
-                    y: cy0 + ang.sin() * 80.0,
-                },
-            }]),
-            false,
-        )?;
-    }
-
-    // 1. Active Chase (2.0s sustain, phase-locked to display refresh interval, NO preferences window!)
-    let mut raster_us = Vec::with_capacity(300);
-    let mut pixel_export_us = Vec::with_capacity(300);
-    let mut present_api_us = Vec::with_capacity(300);
-    let mut synthetic_inject_to_present_us = Vec::with_capacity(300);
-    let mut periodic_fp = Vec::with_capacity(16);
-    let mut attempted_frames = 0usize;
-    let mut missed_refresh_deadlines = 0u64;
-    let initial_fp = crate::process_phys_footprint_mib()?;
-    let mut peak_fp = initial_fp;
-    periodic_fp.push(initial_fp);
-    let sub_before_active = rt.pet_win.telemetry().submitted_frames;
-    let cpu_before_active = crate::process_cpu_time_sec()?;
-    let active_t0 = Instant::now();
-    let mut deadline_baseline_ns: u64 = 0;
-    let mut last_active_iv_ns: Option<u64> = None;
-    while active_t0.elapsed() < Duration::from_secs_f64(2.0) {
-        let ang = active_t0.elapsed().as_secs_f64() * 5.0;
-        let synthetic_ts_ms = macos_uptime_ms();
-        let ev = TimestampedPointerEvent {
-            ts_ms: synthetic_ts_ms,
-            capture_seq: 0,
-            display_key: Some(rt.cur_display_key),
-            capture_pos: Some((cx0 + ang.cos() * 160.0, cy0 + ang.sin() * 90.0)),
-            kind: PointerInputKind::Move {
-                x: cx0 + ang.cos() * 160.0,
-                y: cy0 + ang.sin() * 90.0,
-            },
-        };
-        let tier = rt.tick_once(Some(vec![ev]), false)?;
-        if tier != FrameTier::Active {
-            return Err(format!("M5 Active phase exited Active tier: {tier:?}"));
-        }
-        attempted_frames += 1;
-        raster_us.push(rt.last_raster_us);
-        // P1-M5-03: Exclude non-submitted frames from presentation API & export statistics!
-        if rt.last_pet_submitted {
-            pixel_export_us.push(rt.last_pixel_export_us);
-            present_api_us.push(rt.last_present_api_us);
-            if rt.last_present_done_ms >= synthetic_ts_ms {
-                synthetic_inject_to_present_us
-                    .push((rt.last_present_done_ms - synthetic_ts_ms) * 1000.0);
-            }
-        }
-        if attempted_frames % 20 == 0 {
-            if let Ok(fp) = crate::process_phys_footprint_mib() {
-                peak_fp = peak_fp.max(fp);
-                periodic_fp.push(fp);
-            }
-        }
-        if let Some(iv) = rt.sched.frame_interval() {
-            let now_ns = active_t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-            let iv_ns = iv.as_nanos().min(u64::MAX as u128) as u64;
-            last_active_iv_ns = Some(iv_ns);
-            let (next_base, sleep_ns, missed) =
-                advance_frame_deadline_ns(deadline_baseline_ns, now_ns, iv_ns);
-            deadline_baseline_ns = next_base;
-            missed_refresh_deadlines = missed_refresh_deadlines.saturating_add(missed);
-            if sleep_ns > 0 {
-                std::thread::sleep(Duration::from_nanos(sleep_ns));
-            }
-        }
-    }
-    let active_end_dur = active_t0.elapsed();
-    if let Some(iv_ns) = last_active_iv_ns {
-        // P1-R3-03: Account for any grid deadlines crossed during a terminal oversleep past 2.0s!
-        let end_ns = active_end_dur.as_nanos().min(u64::MAX as u128) as u64;
-        missed_refresh_deadlines = missed_refresh_deadlines.saturating_add(
-            count_terminal_missed_deadlines_ns(deadline_baseline_ns, end_ns, iv_ns),
-        );
-    }
-    let active_elapsed = active_end_dur.as_secs_f64().max(1e-4);
-    let cpu_after_active = crate::process_cpu_time_sec()?;
-    let active_submitted = rt
-        .pet_win
-        .telemetry()
-        .submitted_frames
-        .saturating_sub(sub_before_active);
-    let final_fp = crate::process_phys_footprint_mib()?;
-    peak_fp = peak_fp.max(final_fp);
-    periodic_fp.push(final_fp);
-    let expected_frames_at_refresh = (active_elapsed * (rt.display_hz as f64)).round() as usize;
-    let i2p_stats = crate::compute_stats(&mut synthetic_inject_to_present_us);
-    let active_chase = M5ActiveTierMetrics {
-        attempted_frames,
-        submitted_frames: active_submitted,
-        expected_frames_at_refresh,
-        attempted_skip_ratio: if attempted_frames > 0 {
-            1.0 - (active_submitted as f64) / (attempted_frames as f64)
-        } else {
-            0.0
-        },
-        missed_refresh_deadlines,
-        elapsed_secs: active_elapsed,
-        measured_hz: (active_submitted as f64) / active_elapsed,
-        cpu_ms_per_sec: ((cpu_after_active - cpu_before_active).max(0.0) * 1000.0) / active_elapsed,
-        raster: crate::compute_stats(&mut raster_us),
-        pixel_export_submitted: crate::compute_stats(&mut pixel_export_us),
-        present_api_submitted: crate::compute_stats(&mut present_api_us),
-        synthetic_inject_to_present_p50_ms: i2p_stats.p50_us / 1000.0,
-        synthetic_inject_to_present_p95_ms: i2p_stats.p95_us / 1000.0,
-        synthetic_inject_to_present_p99_ms: i2p_stats.p99_us / 1000.0,
-        synthetic_inject_to_present_mean_ms: i2p_stats.mean_us / 1000.0,
-        initial_phys_footprint_mib: initial_fp,
-        final_phys_footprint_mib: final_fp,
-        peak_phys_footprint_mib: peak_fp,
-        periodic_phys_footprint_mib: periodic_fp,
-    };
+    let active_chase =
+        measure_active_chase(&mut rt, (cx0, cy0), Duration::from_secs(2), false, FollowAudio::Off, FollowInput::Synthetic)?.active_chase;
 
     // 2. Idle Sit (1.2s uninterrupted sustain at 20 Hz target — strict tier maintenance per P2-R3-01)
     let mut sit_cfg = rt.settings.clone();
     sit_cfg.idle_sleep_seconds = 60.0;
     rt.apply_settings_update(sit_cfg);
+    let (x, y) = benchmark_rest_target(&rt.ctrl);
     let ts_settle = macos_uptime_ms();
     let _ = rt.tick_once(
         Some(vec![TimestampedPointerEvent {
             ts_ms: ts_settle,
             capture_seq: 0,
             display_key: Some(rt.cur_display_key),
-            capture_pos: Some((rt.ctrl.x, rt.ctrl.y)),
-            kind: PointerInputKind::Move {
-                x: rt.ctrl.x,
-                y: rt.ctrl.y,
-            },
+            capture_pos: Some((x, y)),
+            kind: PointerInputKind::Move { x, y },
         }]),
         false,
     )?;
@@ -2850,7 +3420,6 @@ fn run_m5_presenter_suite(
     }
     rt.renderer.preallocate_masks(giant_phys, giant_phys);
     rt.pet_win.preallocate_backing(giant_phys, giant_phys)?;
-    let sp = resolve_species_str(species_id);
     let dyn_default = paw_core::clips::ClipEvalDynamics::default();
     let sub_before_576 = rt.pet_win.telemetry().submitted_frames;
     let rebuilds_before_576 = rt.pet_win.telemetry().pool_rebuilds;
@@ -2861,17 +3430,17 @@ fn run_m5_presenter_suite(
             let pose = paw_core::clips::evaluate_clip_pose(
                 paw_core::types::ClipId::Run,
                 phase,
-                sp,
+                &BLACK_CAT,
                 &dyn_default,
             );
             rt.pet_buf.clear_transparent();
             let opts = RenderPetOptions::new(
                 &pose,
                 paw_core::types::Direction8::DownRight.angle_rad(),
-                sp,
+                &BLACK_CAT,
                 (giant_logical as f64) * 0.5,
                 (giant_logical as f64) * 0.62,
-                2.5 * 1.3,
+                2.5 * RENDER_SCALE,
             );
             rt.renderer.render(&mut rt.pet_buf, &opts);
             let (oc, _) = rt.pet_win.present(
@@ -2951,7 +3520,7 @@ fn run_m5_presenter_suite(
     Ok(M5PresenterSuite {
         presenter,
         is_production_default,
-        species_id: species_id.to_string(),
+        species_id: BLACK_CAT_ID.to_owned(),
         active_chase,
         idle_sit,
         deep_sleep,
@@ -2978,7 +3547,7 @@ fn run_m5_presenter_suite(
 pub fn run_macos_m5_bench_child(presenter_kind: MacPresenterKind) -> Result<M5PresenterSuite, String> {
     let mtm = MainThreadMarker::new().ok_or_else(|| "Must run on macOS main thread".to_string())?;
     let _app = init_macos_accessory_app(mtm);
-    run_m5_presenter_suite(mtm, presenter_kind, "black-cat")
+    run_m5_presenter_suite(mtm, presenter_kind)
 }
 
 /// Milestone M5 comprehensive RFC Clause F5 hardware performance benchmark (`--m5-bench`).
@@ -3011,9 +3580,8 @@ pub fn run_macos_m5_bench() -> Result<M5PerfReport, String> {
     }
 
     let raster_micro = vec![
-        bench_isolated_raster("black_cat_default_192", "black-cat", 192, scale, 1.0, 240),
-        bench_isolated_raster("orange_tabby_default_192", "orange-tabby", 192, scale, 1.0, 240),
-        bench_isolated_raster("orange_tabby_giant_576", "orange-tabby", 576, scale, 2.5, 120),
+        bench_isolated_raster("black_cat_default_192", 192, scale, 1.0, 240),
+        bench_isolated_raster("black_cat_giant_576", 576, scale, 2.5, 120),
     ];
 
     Ok(M5PerfReport {
@@ -3050,24 +3618,12 @@ pub fn run_macos_desktop_app(
         None,
     )?;
 
-    let mut next_deadline = Instant::now();
+    let mut clock = FrameClock::new();
     while rt.running.load(Ordering::Relaxed) {
+        let start = Instant::now();
         rt.tick_once(None, true)?;
-        match rt.sched.frame_interval() {
-            Some(interval) => {
-                next_deadline += interval;
-                let now = Instant::now();
-                if next_deadline > now {
-                    std::thread::sleep(next_deadline - now);
-                } else if now.duration_since(next_deadline) > interval * 2 {
-                    next_deadline = now;
-                }
-            }
-            None => {
-                std::thread::sleep(Duration::from_millis(80));
-                next_deadline = Instant::now();
-            }
-        }
+        let interval = rt.sched.frame_interval().unwrap_or(Duration::from_millis(80));
+        rt.wait_for_frame(&mut clock, start, interval);
     }
 
     rt.shutdown();
@@ -3080,6 +3636,77 @@ mod deadline_tests {
         advance_frame_deadline_ns, count_terminal_missed_deadlines_ns, SessionStateTally,
     };
     use paw_platform::OsSessionLockState;
+
+    #[test]
+    fn short_frames_still_have_a_final_poll_and_late_drains_remain_valid() {
+        use super::*;
+        let slack = Duration::from_micros(6220);
+        assert!(slack < Duration::from_secs_f64(1. / 120.));
+        assert_eq!(final_poll_budget(slack, Duration::ZERO), Duration::from_micros(2220));
+        let left = Duration::from_millis(3);
+        assert!(final_poll_budget(slack, slack - left).is_zero());
+        assert!(!needs_appkit_poll(Some(left), false));
+        assert!(needs_appkit_poll(None, false));
+    }
+
+    #[test]
+    fn only_recent_unpressed_drains_can_replace_a_frame_start_poll() {
+        use super::*;
+        assert!(needs_appkit_poll(None, false));
+        assert!(needs_appkit_poll(Some(Duration::ZERO), true));
+        assert!(needs_appkit_poll(Some(Duration::from_millis(8)), false));
+        assert!(!needs_appkit_poll(Some(EVENT_HEADROOM), false));
+    }
+
+    #[test]
+    fn sampled_turn_keeps_the_return_leg_and_rejects_stale_midpoints() {
+        use super::*;
+        let local = DisplayKey {
+            monitor_id: 1, physical_x: 0, physical_y: 0,
+            physical_w: 2400, physical_h: 1400, scale_milli: 2000, color_space_id: 1,
+        };
+        let mid = TimestampedPointerEvent {
+            ts_ms: 1008., capture_seq: 20, display_key: Some(local),
+            capture_pos: Some((240., 80.)),
+            kind: PointerInputKind::MoveReleased { x: 240., y: 80. },
+        };
+        let end = (180., 80.);
+        let batch = |sample, end| {
+            let mut events = Vec::new();
+            append_hover_samples(&mut events, sample, end, 1016., 22, local);
+            events
+        };
+        let turn = batch(mid, end);
+        assert_eq!(turn.len(), 2);
+        assert_eq!(turn[0], mid);
+        assert_eq!(turn[1].event_pos(), Some(end));
+        assert_eq!(turn[1].ts_ms, 1016.);
+        assert_eq!(turn[1].capture_seq, 22);
+        assert_eq!(batch(mid, (240., 80.)).len(), 1);
+        let other = DisplayKey { monitor_id: 2, ..local };
+        let foreign = TimestampedPointerEvent { display_key: Some(other), ..mid };
+        let mut timeline = TimelineStepper::new(1000.);
+        let (kept, crossed) = timeline.filter_and_advance_epoch(
+            batch(foreign, end), local, Some((1016., 22)),
+        );
+        assert!(crossed);
+        assert_eq!(kept, turn[1..]);
+        let mut timeline = TimelineStepper::new(1000.);
+        timeline.record_lifecycle_epoch_boundary(1012., Some(21));
+        let (kept, crossed) = timeline.filter_and_advance_epoch(
+            turn.clone(), local, Some((1016., 22)),
+        );
+        assert!(!crossed);
+        assert_eq!(kept, turn[1..]);
+    }
+
+    #[test]
+    fn cat_tracks_at_sixty_without_exceeding_display_rate() {
+        use super::tracking_hz;
+        for (display, target) in [(30, 30), (60, 60), (120, 60), (240, 60)] {
+            assert_eq!(tracking_hz(display), target);
+        }
+    }
 
     #[test]
     fn multi_interval_overrun_counts_every_missed_refresh_deadline_and_recovers_phase() {

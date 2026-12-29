@@ -17,7 +17,7 @@ impl std::fmt::Display for InstanceLockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             InstanceLockError::AlreadyRunning => {
-                write!(f, "Another PawCursor instance is already running")
+                write!(f, "Another TailKitty instance is already running")
             }
             InstanceLockError::OsError(msg) => write!(f, "Single-instance lock error: {msg}"),
         }

@@ -1,13 +1,28 @@
-//! All 16 multi-beat procedural animation clips matching `src/engine/clips.ts` in full `f64`.
+//! The black cat’s 16 procedural animation clips, evaluated in model coordinates.
+
+mod black_cat;
 
 use crate::rig3d::{
-    lerp_vec3, rotate_head_point, solve_two_bone_ik, EyeExpression, GroundedFlags, PawImpactVfx,
+    rotate_head_point, solve_two_bone_ik, EyeExpression, GroundedFlags, PawImpactVfx,
     PawSide, PoseVfx, RigPose3D, SpeechBubbleVfx, Vec3, TAIL_POINTS, TAIL_SEGMENTS,
 };
-use crate::species::{EarStyle, SpeciesProfile, TailStyle};
-use crate::types::{ClipId, SpeciesId, TAU};
+use crate::species::SpeciesProfile;
+use crate::types::{ClipId, TAU};
 use std::f64::consts::PI;
 use std::sync::Arc;
+
+/// Model units covered in one black cat gallop, before stride scaling.
+/// Limit extension so cadence takes over before the legs run out of reach.
+pub(crate) const GALLOP_STRIDE: f64 = 50.0;
+pub(crate) const MAX_GALLOP_SCALE: f64 = 1.35;
+
+/// Allow scapula/ankle extension in the gallop so a long reach does not
+/// pull a planted paw back up. Apply the same reach after world pinning.
+pub(crate) fn gallop_leg(hip: Vec3, paw: Vec3, bend: f64) -> crate::rig3d::LimbChain3D {
+    let distance = crate::rig3d::hypot3(hip.x - paw.x, hip.y - paw.y, hip.z - paw.z);
+    let length = (distance * 0.515).clamp(7.6, 12.0);
+    solve_two_bone_ik(hip, paw, length, length, bend)
+}
 
 #[inline]
 fn clamp01(v: f64) -> f64 {
@@ -25,6 +40,14 @@ fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     let denom = b - a;
     let t = clamp01((x - a) / if denom == 0.0 { 1.0 } else { denom });
     t * t * (3.0 - 2.0 * t)
+}
+
+/// The hotkey overlay and the standalone vocal clip share the same rise and release.
+pub(crate) fn vocal_bubble_progress(u: f64) -> Option<f64> {
+    if u <= 0.06 || u >= 0.95 {
+        return None;
+    }
+    Some(smoothstep(0.0, 0.18, u) * (1.0 - smoothstep(0.71, 0.955, u)))
 }
 
 #[inline]
@@ -94,91 +117,6 @@ pub struct ClipEvalDynamics {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_12_seg_tail(
-    rump: Vec3,
-    species: &SpeciesProfile,
-    sway_phase: f64,
-    sway_amp: f64,
-    lift_factor: f64,
-    wrap_around_body: f64,
-    inertia_side: f64,
-    ground_lay: f64,
-    tail_tip_flick: f64,
-    tail_tip_shiver: f64,
-) -> [Vec3; TAIL_POINTS] {
-    let len = species.proportions.tail_length;
-    let mut pts = [Vec3::default(); TAIL_POINTS];
-    pts[0] = rump;
-
-    for i in 1..=TAIL_SEGMENTS {
-        let f = (i as f64) / (TAIL_SEGMENTS as f64);
-        let (dx, dy, dz) = match species.tail_style {
-            TailStyle::Donut => {
-                let curl = f * PI * 1.48;
-                (
-                    1.6 * f + (sway_phase * 1.8).sin() * sway_amp * f * 1.6 + inertia_side * f * 3.0,
-                    (curl * 0.85).sin() * len * 0.55 + 2.2 * f,
-                    -(curl * 0.5).sin() * len * 0.35,
-                )
-            }
-            TailStyle::Puff | TailStyle::Stub => (
-                sway_phase.sin() * sway_amp * f * 1.4 + inertia_side * f * 2.2,
-                f * len * 0.5 * lift_factor,
-                -f * len * 0.65,
-            ),
-            TailStyle::DogWag => {
-                let wag = (sway_phase * 2.0 - f * 1.1).sin() * (sway_amp * 1.4 + 0.35);
-                (
-                    wag * 6.0 * f + inertia_side * f * f * 6.5,
-                    (f * len * 0.72 + (f * 1.4).sin() * 2.4) * lift_factor,
-                    -f * len * 0.62,
-                )
-            }
-            TailStyle::Feline => {
-                let wave = (sway_phase - f * 2.0).sin() * sway_amp * (0.2 + f * 0.72);
-                let upright_side_arch = -((f * PI * 0.62).sin() * 4.2 + f * f * 7.2);
-                let laid_side_sweep = -(f * 13.5 + (f * PI).sin() * 2.2);
-                let natural_side_arch = lerp(upright_side_arch, laid_side_sweep, ground_lay);
-                let shiver_x = f * f * tail_tip_shiver * 2.4;
-                let dx = wave * (3.0 * (1.0 - ground_lay * 0.65))
-                    + natural_side_arch
-                    + shiver_x
-                    + inertia_side * f * f * 8.0;
-                let upright = (f.powf(0.92) * len * 0.94) * lift_factor;
-                let laid = (f * PI * 0.85).sin() * 0.65 + f * f * tail_tip_flick * 3.8;
-                let dy = lerp(upright, laid, ground_lay) + f * f * tail_tip_flick * 1.4;
-                let j_curve_back = (f * PI * 0.78).sin() * len * 0.44 + f * 3.2;
-                let laid_back = f * len * 0.52 - f * f * 4.5;
-                let dz = -lerp(j_curve_back, laid_back, ground_lay);
-                (dx, dy, dz)
-            }
-        };
-
-        let normal_pt = Vec3::new(
-            rump.x + dx,
-            1.2_f64.max(lerp(rump.y + dy, 2.0 + dy, ground_lay)),
-            rump.z + dz,
-        );
-
-        if wrap_around_body > 0.001 {
-            let wrap_angle = f * PI * 1.05;
-            let r_x = species.proportions.hip_radius + 2.1;
-            let r_z = species.proportions.torso_length * 0.6;
-            let wrapped_pt = Vec3::new(
-                wrap_angle.sin() * r_x,
-                2.3 + (1.0 - f) * 1.4,
-                -r_z * wrap_angle.cos(),
-            );
-            pts[i] = lerp_vec3(normal_pt, wrapped_pt, wrap_around_body);
-        } else {
-            pts[i] = normal_pt;
-        }
-    }
-
-    pts
-}
-
-#[allow(clippy::too_many_arguments)]
 fn build_ears(
     head: Vec3,
     species: &SpeciesProfile,
@@ -189,48 +127,28 @@ fn build_ears(
     ear_flick_l: f64,
     ear_flick_r: f64,
     ear_lag: f64,
+    fold: f64,
 ) -> (Vec3, Vec3, Vec3, Vec3) {
     let rx = species.proportions.head_radius_x;
     let ry = species.proportions.head_radius_y;
     let eh = species.proportions.ear_height;
 
-    let mut base_x = rx * 0.54;
-    let mut base_y = ry * 0.52;
+    let mut base_x = rx * 0.50;
+    let mut base_y = ry * 0.46;
     let base_z = -rx * 0.02;
-    let mut tip_x = rx * 0.6;
-    let mut tip_y = ry * 0.56 + eh * ear_perk;
-    let mut tip_z = -rx * 0.02;
+    let mut tip_x = rx * 0.62;
+    let mut tip_y = base_y + eh * (0.46 + 0.54 * ear_perk);
+    let mut tip_z = -0.5 - 12.0 * (1.0 - ear_perk).clamp(0.0, 0.36);
 
-    match species.ear_style {
-        EarStyle::Bunny => {
-            base_x = rx * 0.34;
-            base_y = ry * 0.72;
-            tip_x = rx * 0.48;
-            tip_y = ry * 0.72 + eh * ear_perk;
-            tip_z = -rx * 0.14 - ear_lag.abs() * 2.2;
-        }
-        EarStyle::FloppyDrop => {
-            base_x = rx * 0.66;
-            base_y = ry * 0.4;
-            tip_x = rx * 0.94;
-            tip_y = -ry * 0.42 + ear_lag.abs() * 1.6;
-            tip_z = rx * 0.14;
-        }
-        EarStyle::PugFold => {
-            base_x = rx * 0.64;
-            base_y = ry * 0.52;
-            tip_x = rx * 0.92;
-            tip_y = -ry * 0.05;
-            tip_z = rx * 0.22;
-        }
-        EarStyle::Round => {
-            base_x = rx * 0.58;
-            base_y = ry * 0.6;
-            tip_x = rx * 0.86;
-            tip_y = ry * 0.6 + eh * 0.82;
-        }
-        EarStyle::Cat => {}
-    }
+    // During a tumble the ears fold back. A swivel pivots around the
+    // ear root so that the extended tip traces an arc as the cat gets up.
+    let base_z = lerp(base_z, -0.36, fold);
+    base_x = lerp(base_x, 5.94, fold);
+    base_y = lerp(base_y, 6.42, fold);
+    tip_x = lerp(tip_x, 6.2, fold);
+    tip_y = lerp(tip_y, 16.42, fold);
+    tip_z = lerp(tip_z, -0.90, fold);
+    let droop = |f: f64| lerp(f.abs() * 1.5, 0.29 * f * f, fold);
 
     let apply_head = |lx: f64, ly: f64, lz: f64| -> Vec3 {
         let r = rotate_head_point(Vec3::new(lx, ly, lz), head_pitch, head_yaw, head_roll);
@@ -241,13 +159,13 @@ fn build_ears(
         apply_head(-base_x, base_y, base_z),
         apply_head(
             -tip_x - ear_flick_l * 2.4 + ear_lag * 2.0,
-            tip_y - ear_flick_l.abs() * 1.5,
+            tip_y - droop(ear_flick_l),
             tip_z,
         ),
         apply_head(base_x, base_y, base_z),
         apply_head(
             tip_x + ear_flick_r * 2.4 + ear_lag * 2.0,
-            tip_y - ear_flick_r.abs() * 1.5,
+            tip_y - droop(ear_flick_r),
             tip_z,
         ),
     )
@@ -263,7 +181,7 @@ pub fn evaluate_clip_pose(
     let p = species.proportions;
     let half_len = p.torso_length * 0.48;
     let leg_h = p.leg_length;
-    let stance_x = p.chest_radius * 0.7;
+    let stance_x = 5.0;
     let stride_mult = dyn_opts.stride_scale.unwrap_or(1.0);
     let spine_bend = dyn_opts.spine_bend.unwrap_or(0.0);
     let tail_inertia = dyn_opts.tail_inertia_side.unwrap_or(0.0);
@@ -276,6 +194,7 @@ pub fn evaluate_clip_pose(
     let mut head_yaw = dyn_opts.head_look_yaw.unwrap_or(0.0) + spine_bend * 0.45;
     let mut head_roll = -spine_bend * 0.16;
     let mut ear_perk = 1.0;
+    let mut ear_fold = 0.0;
     let mut ear_flick_l = dyn_opts.ear_swivel_l.unwrap_or(0.0);
     let mut ear_flick_r = dyn_opts.ear_swivel_r.unwrap_or(0.0);
 
@@ -286,7 +205,6 @@ pub fn evaluate_clip_pose(
     let mut grounded = GroundedFlags::default();
 
     let mut tail_phase = u * TAU;
-    let mut tail_amp = 0.52;
     let mut tail_lift = 1.04;
     let mut tail_wrap = 0.0;
     let mut tail_ground_lay = 0.0;
@@ -303,6 +221,9 @@ pub fn evaluate_clip_pose(
     let mut ball_curl = 0.0;
     let mut roll_pitch = 0.0;
     let mut belly_up = 0.0;
+    let mut tumble_brace = 0.0;
+    let mut tumble_rebound = 0.0;
+    let mut tumble_recovery = 0.0;
     let mut spin_yaw_offset = 0.0;
     let mut jump_elevation = 0.0;
     let mut squash_y = dyn_opts.squash_y.unwrap_or(1.0);
@@ -325,7 +246,6 @@ pub fn evaluate_clip_pose(
             head_yaw += glance * 0.14 + sway * 0.04;
             head_roll += glance * 0.08 + sway * 0.03;
             tail_phase = (u - 0.14) * TAU;
-            tail_amp = if species.is_canine { 0.98 } else { 0.62 };
             tail_lift = 1.04 + (u * TAU * 2.0).sin() * 0.06;
             let idle_blink = bell_pulse(u, 0.3, 0.042);
             eye_open = clamp01(1.0 - idle_blink) * (1.0 + glance * 0.05);
@@ -336,99 +256,14 @@ pub fn evaluate_clip_pose(
 
         ClipId::Walk => {
             let phase = u * TAU;
-            if species.id == SpeciesId::GreyRabbit {
-                let hop = phase.sin().max(0.0);
-                jump_elevation = hop * 5.2;
-                squash_y *= 1.0 + (hop - 0.35) * 0.14;
-                let reach = phase.cos() * 5.8 * stride_mult;
-                paw_fl = Vec3::new(-stance_x * 0.85, hop * 3.8, half_len + 0.8 + reach);
-                paw_fr = Vec3::new(stance_x * 0.85, hop * 3.8, half_len + 0.8 + reach);
-                paw_bl = Vec3::new(-stance_x * 1.1, hop * 4.8, -half_len - 0.2 - reach * 1.1);
-                paw_br = Vec3::new(stance_x * 1.1, hop * 4.8, -half_len - 0.2 - reach * 1.1);
-                let bunny_on_ground = hop < 0.08;
-                grounded = GroundedFlags {
-                    fl: bunny_on_ground,
-                    fr: bunny_on_ground,
-                    bl: bunny_on_ground,
-                    br: bunny_on_ground,
-                };
-                ear_perk = 1.0 + hop * 0.14;
-            } else {
-                let stride_z = (if species.id == SpeciesId::GoldenHamster {
-                    3.8
-                } else {
-                    4.8
-                }) * stride_mult.min(1.28);
-                let lift_y = (if species.id == SpeciesId::GoldenHamster {
-                    3.0
-                } else {
-                    4.2
-                }) * stride_mult.min(1.25);
-                let duty = 0.62;
-                let bl = eval_linear_stance_foot(u + 0.0, duty, stride_z, lift_y);
-                let fl = eval_linear_stance_foot(u + 0.25, duty, stride_z, lift_y);
-                let br = eval_linear_stance_foot(u + 0.5, duty, stride_z, lift_y);
-                let fr = eval_linear_stance_foot(u + 0.75, duty, stride_z, lift_y);
-
-                grounded = GroundedFlags {
-                    fl: fl.grounded,
-                    fr: fr.grounded,
-                    bl: bl.grounded,
-                    br: br.grounded,
-                };
-
-                paw_fl = Vec3::new(
-                    -(stance_x - if fl.grounded { 0.0 } else { 0.7 }),
-                    fl.dy,
-                    half_len + 0.2 + fl.dz,
-                );
-                paw_fr = Vec3::new(
-                    stance_x - if fr.grounded { 0.0 } else { 0.7 },
-                    fr.dy,
-                    half_len + 0.2 + fr.dz,
-                );
-                paw_bl = Vec3::new(
-                    -(stance_x * 1.02 - if bl.grounded { 0.0 } else { 0.6 }),
-                    bl.dy,
-                    -half_len - 0.2 + bl.dz,
-                );
-                paw_br = Vec3::new(
-                    stance_x * 1.02 - if br.grounded { 0.0 } else { 0.6 },
-                    br.dy,
-                    -half_len - 0.2 + br.dz,
-                );
-
-                let bob = phase.sin().abs() * 1.0;
-                let sway = phase.sin();
-                chest.y += bob - 0.85;
-                hip.y += phase.cos().abs() * 0.85 - 0.65;
-                chest.x += sway * 0.55;
-                hip.x -= sway * 0.45;
-                head_offset.y += bob * 0.6;
-                head_pitch += 0.04 + (phase * 2.0).cos() * 0.04;
-                head_roll -= sway * 0.045;
-                ear_perk = 1.0 + (phase * 2.0).sin() * 0.04;
-            }
-            tail_phase = phase;
-            tail_amp = if species.is_canine { 1.1 } else { 0.72 };
-            tail_lift = 1.08;
-        }
-
-        ClipId::Run => {
-            let phase = u * TAU;
-            let stretch = stride_mult.max(1.0).min(1.65);
-            let overdrive = clamp01(dyn_opts.run_overdrive.unwrap_or(0.0));
-            let duty = 0.27;
-
-            let stride_front = 7.4 * stretch;
-            let stride_back = 7.8 * stretch;
-            let lift_front = 6.2 + overdrive * 2.2;
-            let lift_back = 6.0 + overdrive * 2.2;
-
-            let bl = eval_linear_stance_foot(u + 0.0, duty, stride_back, lift_back);
-            let br = eval_linear_stance_foot(u + 0.07, duty, stride_back * 0.96, lift_back * 0.95);
-            let fr = eval_linear_stance_foot(u + 0.43, duty, stride_front * 0.96, lift_front * 0.95);
-            let fl = eval_linear_stance_foot(u + 0.51, duty, stride_front, lift_front);
+            let stride_z = 6.45 * stride_mult.min(1.28);
+            let lift_y = 4.2 * stride_mult.min(1.25);
+            let duty = 0.64;
+            let u = u + 0.5;
+            let bl = eval_linear_stance_foot(u + 0.0, duty, stride_z, lift_y);
+            let fl = eval_linear_stance_foot(u + 0.25, duty, stride_z, lift_y);
+            let br = eval_linear_stance_foot(u + 0.5, duty, stride_z, lift_y);
+            let fr = eval_linear_stance_foot(u + 0.75, duty, stride_z, lift_y);
 
             grounded = GroundedFlags {
                 fl: fl.grounded,
@@ -437,58 +272,73 @@ pub fn evaluate_clip_pose(
                 br: br.grounded,
             };
 
-            let min_foot_lift = fl.dy.min(fr.dy).min(bl.dy).min(br.dy);
-            let airborne_smooth = smoothstep(0.0, 2.2, min_foot_lift);
-            let bound_wave = (phase - 0.35).sin();
-            let base_air = (phase - 0.55).sin().max(0.0)
-                * if species.id == SpeciesId::GreyRabbit {
-                    6.8
-                } else {
-                    5.2
-                };
-            let leap_boost = (phase - 0.45).sin().max(0.0) * 9.0 * overdrive;
+            paw_fl = Vec3::new(
+                -(stance_x - if fl.grounded { 0.0 } else { 0.7 }),
+                fl.dy,
+                half_len + 0.2 + fl.dz,
+            );
+            paw_fr = Vec3::new(
+                stance_x - if fr.grounded { 0.0 } else { 0.7 },
+                fr.dy,
+                half_len + 0.2 + fr.dz,
+            );
+            paw_bl = Vec3::new(
+                -(stance_x * 1.02 - if bl.grounded { 0.0 } else { 0.6 }),
+                bl.dy,
+                -half_len - 0.2 + bl.dz,
+            );
+            paw_br = Vec3::new(
+                stance_x * 1.02 - if br.grounded { 0.0 } else { 0.6 },
+                br.dy,
+                -half_len - 0.2 + br.dz,
+            );
 
-            jump_elevation = base_air + leap_boost + airborne_smooth * 1.4;
-            let flight_weight = smoothstep(0.5, 4.2, jump_elevation);
-            squash_y *= 1.0 + lerp(-0.055, 0.09 + overdrive * 0.05, flight_weight);
+            let bob = phase.sin().abs() * 1.0;
+            let sway = phase.sin();
+            chest.y += bob - 0.85;
+            hip.y += phase.cos().abs() * 0.85 - 0.65;
+            chest.x += sway * 0.55;
+            hip.x -= sway * 0.45;
+            head_offset.y += bob * 0.6;
+            head_pitch += 0.04 + (phase * 2.0).cos() * 0.04;
+            head_roll -= sway * 0.045;
+            ear_perk = 1.0 + (phase * 2.0).sin() * 0.04;
+            tail_phase = phase;
+        }
 
-            let spine_extend = -(phase - 0.3).cos() * (2.5 + overdrive * 1.4);
-            chest.y += bound_wave * 2.0;
-            hip.y -= bound_wave * 1.7;
-            chest.z += spine_extend;
-            hip.z -= spine_extend * 0.92;
-            spine_arch = -spine_extend * 1.25;
-
-            head_offset.z += 2.4 + overdrive * 1.2;
-            head_pitch += 0.12 - phase.cos() * 0.09;
-            ear_perk = 0.74 - overdrive * 0.08;
-
-            paw_fl = Vec3::new(-stance_x, fl.dy, half_len + 1.4 + fl.dz);
-            paw_fr = Vec3::new(stance_x, fr.dy, half_len + 0.6 + fr.dz);
-            paw_bl = Vec3::new(-stance_x, bl.dy, -half_len - 0.8 + bl.dz);
-            paw_br = Vec3::new(stance_x, br.dy, -half_len - 0.2 + br.dz);
-
-            tail_lift = 0.44 + phase.sin() * 0.14 - overdrive * 0.12;
-            tail_amp = 0.48;
-            eye_open = 1.08 + overdrive * 0.05;
-            pupil_scale = 1.2 + overdrive * 0.1;
+        ClipId::Run => {
+            let effort = clamp01(dyn_opts.run_overdrive.unwrap_or(0.0));
+            let (pelvis, shoulders, paws) =
+                black_cat::gallop(u, effort, stride_mult.clamp(0.8, MAX_GALLOP_SCALE));
+            hip = pelvis;
+            chest = shoulders;
+            [paw_fl, paw_fr, paw_bl, paw_br] = paws;
+            grounded = GroundedFlags {
+                fl: paw_fl.y < 1e-8,
+                fr: paw_fr.y < 1e-8,
+                bl: paw_bl.y < 1e-8,
+                br: paw_br.y < 1e-8,
+            };
+            let phase = u * TAU;
+            spine_arch = 0.12 + 0.74 * (phase + 0.88).cos();
+            ear_perk = 0.74 + 0.03 * phase.cos() - effort * 0.06;
+            ear_flick_l += 0.34;
+            ear_flick_r += 0.34;
+            eye_open = 1.08 + effort * 0.05;
+            pupil_scale = 1.24 + effort * 0.08;
+            head_offset.y = 8.82 + 0.79 * (phase + 1.80).cos();
+            head_offset.z = 6.32 + effort * 0.45;
+            head_pitch = -0.137 - 0.088 * phase.cos() + 0.045 * phase.sin();
         }
 
         ClipId::Sit => {
             let breath = (u * TAU * 2.0).sin() * 0.46;
             let sway = (u * TAU).sin();
-            hip = Vec3::new(0.0, 4.3, -half_len * 0.66);
+            hip = Vec3::new(0.0, 7.6, -6.4);
             chest = Vec3::new(0.0, leg_h + 3.4 + breath, half_len * 0.44);
             head_offset = Vec3::new(sway * 0.35, p.head_radius_y * 0.92 + 2.0 + breath * 0.65, 1.5);
             head_yaw += -0.22 + sway * 0.04;
             head_roll += 0.08 + sway * 0.045;
-            paw_fl = Vec3::new(-stance_x * 0.78, 0.0, half_len * 0.56);
-            paw_fr = Vec3::new(stance_x * 0.78, 0.0, half_len * 0.56);
-            paw_bl = Vec3::new(-stance_x * 1.12, 0.0, -half_len * 0.2);
-            paw_br = Vec3::new(stance_x * 1.12, 0.0, -half_len * 0.2);
-            tail_ground_lay = if species.is_canine { 0.15 } else { 0.92 };
-            tail_amp = if species.is_canine { 1.1 } else { 0.48 };
-            tail_phase = u * TAU;
             tail_tip_flick = bell_pulse(u, 0.55, 0.13);
             eye_open = clamp01(0.96 - bell_pulse(u, 0.4, 0.042));
             ear_flick_r += bell_pulse(u, 0.7, 0.036) * 1.15;
@@ -498,7 +348,7 @@ pub fn evaluate_clip_pose(
             let breath = (u * TAU * 2.0).sin() * 0.4;
             let tilt1 = bell_pulse(u, 0.29, 0.17);
             let tilt2 = bell_pulse(u, 0.75, 0.17);
-            hip = Vec3::new(0.0, 4.3, -half_len * 0.66);
+            hip = Vec3::new(0.0, 7.6, -6.4);
             chest = Vec3::new(0.0, leg_h + 4.4 + breath, half_len * 0.34);
             head_offset = Vec3::new(
                 tilt1 * 1.2 - tilt2 * 1.05,
@@ -509,12 +359,6 @@ pub fn evaluate_clip_pose(
             head_roll = tilt1 * 0.16 - tilt2 * 0.145;
             ear_flick_l += tilt1 * 0.38;
             ear_flick_r += tilt2 * 0.38;
-            paw_fl = Vec3::new(-stance_x * 0.72, 0.0, half_len * 0.52);
-            paw_fr = Vec3::new(stance_x * 0.72, 0.0, half_len * 0.52);
-            paw_bl = Vec3::new(-stance_x * 1.08, 0.0, -half_len * 0.24);
-            paw_br = Vec3::new(stance_x * 1.08, 0.0, -half_len * 0.24);
-            tail_ground_lay = 0.96;
-            tail_amp = 0.28;
             spinner_alpha = spinner_alpha.max(1.0);
             spinner_phase = dyn_opts.loading_spinner_phase.unwrap_or(u * TAU * 4.0);
             eye_open = clamp01(1.0 + (tilt1 + tilt2) * 0.06 - bell_pulse(u, 0.53, 0.042));
@@ -693,13 +537,9 @@ pub fn evaluate_clip_pose(
             let windup = smoothstep(0.0, 0.24, u) * (1.0 - smoothstep(0.24, 0.4, u));
             let strike = smoothstep(0.24, 0.4, u) * (1.0 - smoothstep(0.62, 0.96, u));
             let slam_squash = bell_pulse(u, 0.44, 0.12);
-            let recoil = bell_pulse(u, 0.76, 0.12);
             let sign = if is_left { -1.0 } else { 1.0 };
 
-            hip = Vec3::new(-sign * 0.9, lerp(leg_h + 1.4, 5.2, windup * 0.95), -half_len * 0.72);
-            chest.y += windup * 5.2 - strike * 2.2;
-            chest.z += strike * 1.8;
-            head_offset.y += windup * 0.8 - strike * 0.6;
+            hip.x = -sign * 0.9;
             head_pitch = windup * 0.14 - strike * 0.2;
             head_yaw = sign * (0.24 * windup + 0.14 * strike);
             head_roll = -sign * 0.24 * windup;
@@ -709,27 +549,6 @@ pub fn evaluate_clip_pose(
             eye_open = 1.0 + windup * 0.1 - slam_squash * 0.18;
             pupil_scale = 1.0 + (windup + strike) * 0.22;
 
-            let active_paw = if is_left {
-                Vec3::new(
-                    -(stance_x + 3.8 + windup * 15.8 + strike * 4.5),
-                    (chest.y + windup * 7.2 - strike * (chest.y - 0.6) + recoil * 4.2).max(0.0),
-                    chest.z + 2.6 + strike * 9.8,
-                )
-            } else {
-                Vec3::new(
-                    stance_x + 3.8 + windup * 16.0 + strike * 4.2,
-                    (chest.y + windup * 8.4 - strike * (chest.y - 0.6) + recoil * 4.2).max(0.0),
-                    chest.z + 2.6 + strike * 9.2,
-                )
-            };
-
-            if is_left {
-                paw_fl = active_paw;
-            } else {
-                paw_fr = active_paw;
-            }
-
-            tail_amp = 0.95;
             tail_lift = 1.12 + strike * 0.16;
             if (0.4..=0.84).contains(&u) {
                 vfx.paw_impact = Some(PawImpactVfx {
@@ -748,20 +567,12 @@ pub fn evaluate_clip_pose(
 
             jump_elevation = rear_up * 3.4;
             squash_y *= 1.0 - pre_crouch * 0.07 + rear_up * 0.08 - slam_squash * 0.09;
-            hip = Vec3::new(0.0, lerp(leg_h + 1.4, 4.6, rear_up * 0.96), -half_len * 0.72);
-            chest.y += -pre_crouch * 1.8 + rear_up * 8.2 - slam * 2.6;
-            chest.z += slam * 2.2 - rear_up * 1.4;
+            hip.x = 0.0;
             head_pitch = rear_up * 0.24 - slam * 0.22;
             ear_perk = 1.0 + slam * 0.2;
 
             eye_open = 1.0 + rear_up * 0.16 - slam_squash * 0.22;
             pupil_scale = 1.0 + (rear_up + slam) * 0.28;
-
-            let paw_y = (chest.y + rear_up * 8.6 - slam * (chest.y - 0.4)).max(0.0);
-            let paw_spread = stance_x + 2.4 + rear_up * 14.5 + slam * 2.6;
-            let paw_z = chest.z + 1.4 + slam * 7.2;
-            paw_fl = Vec3::new(-paw_spread, paw_y, paw_z);
-            paw_fr = Vec3::new(paw_spread, paw_y, paw_z);
 
             tail_lift = 1.08 + slam * 0.24;
             if (0.4..=0.88).contains(&u) {
@@ -774,124 +585,46 @@ pub fn evaluate_clip_pose(
         }
 
         ClipId::SpinAndFall => {
+            let tumble = black_cat::spin::pose(u);
+            hip = tumble.hip;
+            chest = tumble.chest;
+            head_offset = tumble.head_offset;
+            head_roll += tumble.roll;
+            head_yaw += tumble.yaw;
+            head_pitch += tumble.pitch;
+            spin_yaw_offset = tumble.turn;
+            belly_up = tumble.belly;
+            // Relax the torso with the controller's recovery crossfade.
+            // Releasing it here widens the waist while the hips still rise.
+            tumble_brace = smoothstep(0., 0.1, u);
+            tumble_rebound = smoothstep(0.62, 0.638, u) * (1. - smoothstep(0.66, 0.68, u));
+            tumble_recovery = smoothstep(0.91, 0.98, u);
+            spine_arch = tumble.spine_arch;
+            ear_fold = smoothstep(0.36, 0.385, u);
+            // Alternating flicks lag the shake, then decay as the cat stands.
+            ear_flick_l += tumble.flick + 2.0 * bell_pulse(u, 0.915, 0.021)
+                + 0.72 * bell_pulse(u, 0.963, 0.031);
+            ear_flick_r += tumble.flick + 0.37 * bell_pulse(u, 0.894, 0.019)
+                + 2.1 * bell_pulse(u, 0.939, 0.028);
+            [paw_fl, paw_fr, paw_bl, paw_br] = tumble.paws;
+            grounded = GroundedFlags {
+                fl: tumble.contact[0],
+                fr: tumble.contact[1],
+                bl: tumble.contact[2],
+                br: tumble.contact[3],
+            };
+
             dizzy_phase = u * TAU * 4.5;
-            eye_dizzy = smoothstep(0.04, 0.13, u) * (1.0 - smoothstep(0.87, 0.94, u));
-
-            let crouch_env = smoothstep(0.0, 0.045, u) * (1.0 - smoothstep(0.05, 0.1, u));
-            chest.y -= crouch_env * 1.6;
-            squash_y *= 1.0 - crouch_env * 0.08;
-
-            if u < 0.05 {
-                let cr = smoothstep(0.0, 0.05, u);
-                spin_yaw_offset = -0.45 * cr;
-                eye_open = 1.0 - cr * 0.15;
-            } else if u < 0.4 {
-                let st = (u - 0.05) / 0.35;
-                let spin_ease = smoothstep(0.0, 0.08, st) * (1.0 - smoothstep(0.92, 1.0, st));
-                spin_yaw_offset = -0.45 + st * (TAU * 3.0 + 0.45);
-                let hop_wave = (st * TAU * 3.0).sin().abs() * spin_ease;
-                jump_elevation = hop_wave * 4.2;
-                head_roll = (st * TAU * 4.0).sin() * 0.18 * spin_ease;
-                ear_flick_l += 0.55 * spin_ease;
-                ear_flick_r += 0.55 * spin_ease;
-                let kick_l = (st * TAU * 6.0).sin().max(0.0) * 3.4 * spin_ease;
-                let kick_r = (-(st * TAU * 6.0).sin()).max(0.0) * 3.4 * spin_ease;
-                paw_fl.y = kick_l;
-                paw_br.y = kick_l;
-                paw_fr.y = kick_r;
-                paw_bl.y = kick_r;
-                grounded = GroundedFlags {
-                    fl: kick_l < 0.2,
-                    fr: kick_r < 0.2,
-                    bl: kick_r < 0.2,
-                    br: kick_l < 0.2,
-                };
-                tail_lift = lerp(1.04, 0.72, spin_ease);
-            } else if u < 0.52 {
-                let sw = (u - 0.4) / 0.12;
-                let sw_env = (sw * PI).sin();
-                let sway_roll = (sw * TAU).sin() * 0.24 * sw_env;
-                head_roll = sway_roll;
-                chest.x += sway_roll * 4.8;
-                hip.x += sway_roll * 2.2;
-                ear_flick_l += 0.45 * sw_env;
-                ear_flick_r += 0.45 * sw_env;
-            } else {
-                let ft = smoothstep(0.52, 0.6, u) * (1.0 - smoothstep(0.88, 0.96, u));
-                belly_up = ft * 0.98;
-                spin_yaw_offset = 0.08 * ft;
-
-                hip = Vec3::new(
-                    lerp(hip.x, 0.0, ft),
-                    lerp(leg_h + 1.4, 5.2, ft),
-                    lerp(-half_len, -half_len * 1.05, ft),
-                );
-                chest = Vec3::new(
-                    lerp(chest.x, 0.0, ft),
-                    lerp(leg_h + 2.2, 5.0, ft),
-                    lerp(half_len, half_len * 1.05, ft),
-                );
-                head_offset = Vec3::new(
-                    lerp(head_offset.x, 0.6, ft),
-                    lerp(p.head_radius_y * 0.88 + 1.8, 3.8, ft),
-                    lerp(3.0, 5.2, ft),
-                );
-                head_pitch = -0.24 * ft;
-                head_roll = (0.18 + (u * TAU * 5.0).sin() * 0.09) * ft;
-
-                let kick_env = smoothstep(0.62, 0.66, u) * (1.0 - smoothstep(0.83, 0.87, u));
-                let kick = (u * TAU * 8.0).sin() * 2.2 * (0.45 + 0.55 * kick_env);
-                paw_fl = Vec3::new(
-                    lerp(-stance_x, -stance_x * 1.15, ft),
-                    lerp(0.0, -1.8 + kick, ft),
-                    lerp(half_len + 0.5, half_len + 1.8, ft),
-                );
-                paw_fr = Vec3::new(
-                    lerp(stance_x, stance_x * 1.15, ft),
-                    lerp(0.0, -1.8 - kick, ft),
-                    lerp(half_len + 0.5, half_len + 1.4, ft),
-                );
-                paw_bl = Vec3::new(
-                    lerp(-stance_x * 1.02, -stance_x * 1.1, ft),
-                    lerp(0.0, -2.6 - kick, ft),
-                    lerp(-half_len - 0.3, -half_len - 1.8, ft),
-                );
-                paw_br = Vec3::new(
-                    lerp(stance_x * 1.02, stance_x * 1.1, ft),
-                    lerp(0.0, -2.6 + kick, ft),
-                    lerp(-half_len - 0.3, -half_len - 1.4, ft),
-                );
-                grounded = GroundedFlags {
-                    fl: ft < 0.15,
-                    fr: ft < 0.15,
-                    bl: ft < 0.15,
-                    br: ft < 0.15,
-                };
-                tail_ground_lay = ft;
-                tail_tip_flick = bell_pulse(u, 0.745, 0.06);
-
-                if u < 0.88 {
-                    vfx.dizzy_stars = Some((u - 0.52) / 0.36);
-                } else {
-                    let rt = smoothstep(0.88, 0.96, u);
-                    jump_elevation = (rt * PI).sin() * 2.8;
-                    let sh_env = smoothstep(0.9, 0.93, u) * (1.0 - smoothstep(0.97, 1.0, u));
-                    let sh_p = (u - 0.9) * TAU * 28.0;
-                    head_roll += sh_p.sin() * 0.24 * sh_env;
-                    head_yaw += sh_p.cos() * 0.18 * sh_env;
-                    ear_flick_l += sh_env * 0.9;
-                    ear_flick_r += sh_env * 0.9;
-                    eye_open = clamp01(1.0 - sh_env * 0.88);
-                    eye_squint = sh_env * 0.7;
-                }
-            }
+            eye_dizzy = smoothstep(0.148, 0.18, u) * (1.0 - smoothstep(0.865, 0.895, u));
+            vfx.dizzy_stars = (0.52..=0.90).contains(&u).then_some((u - 0.52) / 0.38);
+            let shiver = smoothstep(0.87, 0.914, u) * (1.0 - smoothstep(0.96, 0.984, u));
+            eye_open = 1.0 - shiver * 0.61 - 0.15 * bell_pulse(u, 0.045, 0.045);
         }
 
         ClipId::PurrAndTurn => {
             let dip = bell_pulse(u, 0.04, 0.05);
             let puff = smoothstep(0.06, 0.17, u) * (1.0 - smoothstep(0.88, 0.98, u));
             let turn = smoothstep(0.09, 0.89, u);
-            spin_yaw_offset = turn * TAU;
 
             let prance_phase = turn * TAU * 6.0;
             let bounce = prance_phase.sin().abs() * 2.2 * puff;
@@ -912,9 +645,6 @@ pub fn evaluate_clip_pose(
             paw_fr.y = step_r;
             paw_bl.y = step_r;
 
-            tail_lift = 1.24;
-            tail_phase = u * TAU * 17.0;
-            tail_amp = 0.72;
             if (0.09..=0.96).contains(&u) {
                 vfx.purr_hearts = Some(u);
             }
@@ -942,14 +672,11 @@ pub fn evaluate_clip_pose(
             head_roll += sway * 0.05;
 
             let front_spread = 3.6_f64.max(stance_x * 0.68 - lift_frac * 0.9);
-            paw_fl = Vec3::new(-front_spread, gh, half_len + 15.8);
-            paw_fr = Vec3::new(front_spread, gh, half_len + 15.8);
+            paw_fl = Vec3::new(-front_spread, gh, 19.8);
+            paw_fr = Vec3::new(front_spread, gh, 19.8);
             paw_bl = Vec3::new(-stance_x * 0.96, 0.0, -half_len - 2.4);
             paw_br = Vec3::new(stance_x * 0.96, 0.0, -half_len - 2.4);
 
-            tail_phase = u * TAU;
-            tail_lift = 1.2;
-            tail_amp = 0.62;
             eye_open = clamp01(1.04 - bell_pulse(u, 0.5, 0.042));
             pupil_scale = 1.12;
         }
@@ -972,11 +699,9 @@ pub fn evaluate_clip_pose(
             ear_perk = 1.0 + active * 0.16;
             ear_flick_l += active * 0.25;
             ear_flick_r += active * 0.25;
-            tail_lift = 1.18 + active * 0.12;
-            tail_amp = 0.85;
-            if u > 0.06 && u < 0.95 {
+            if let Some(progress) = vocal_bubble_progress(u) {
                 vfx.speech_bubble = Some(SpeechBubbleVfx {
-                    progress: (clamp01((u - 0.06) / 0.89) * PI).sin(),
+                    progress,
                     loud: dyn_opts.loud_vocal.unwrap_or(true),
                     custom_text: dyn_opts.custom_bubble_text.clone(),
                 });
@@ -984,25 +709,142 @@ pub fn evaluate_clip_pose(
         }
 
         ClipId::Roll => {
-            let tuck = smoothstep(0.0, 0.16, u) * (1.0 - smoothstep(0.84, 1.0, u));
-            let roll_progress = smoothstep(0.14, 0.86, u);
-            ball_curl = tuck;
-            roll_pitch = roll_progress * TAU;
-            let upside_down = (-roll_pitch.cos()).max(0.0);
-            jump_elevation = (roll_progress * TAU * 2.0).sin() * 0.8 + upside_down * 1.4;
-            hip = Vec3::new(0.0, 8.6, -half_len * (1.0 - tuck * 0.58));
-            chest = Vec3::new(0.0, 9.2, half_len * (1.0 - tuck * 0.58));
-            spine_arch = 3.2 * tuck;
-            head_offset = Vec3::new(0.0, lerp(p.head_radius_y * 0.88 + 1.8, 3.0, tuck), lerp(3.0, 1.8, tuck));
-            head_pitch = -tuck * 0.32;
-            ear_perk = 1.0 - upside_down * 0.58;
-            paw_fl = Vec3::new(-stance_x * 0.68, tuck * 5.6, half_len * (1.0 - tuck * 0.52));
-            paw_fr = Vec3::new(stance_x * 0.68, tuck * 5.6, half_len * (1.0 - tuck * 0.52));
-            paw_bl = Vec3::new(-stance_x * 0.68, tuck * 5.6, -half_len * (1.0 - tuck * 0.52));
-            paw_br = Vec3::new(stance_x * 0.68, tuck * 5.6, -half_len * (1.0 - tuck * 0.52));
-            tail_wrap = tuck;
+            // Stay tucked across the loop seam. The controller blends in and out.
+            ball_curl = 1.0;
+            roll_pitch = u * TAU;
+            hip = Vec3::new(0.0, 8.65, -half_len * 0.42 - 1.25);
+            chest = Vec3::new(0.0, 8.65, half_len * 0.42 - 1.25);
+            spine_arch = 3.2;
+            head_offset = Vec3::new(0.0, 0.65, 2.45);
+            ear_perk = 0.23;
+            head_pitch = -0.87;
+            let tuck =
+                |side: f64, end: f64| Vec3::new(side * stance_x * 0.68, 4.25, end * half_len * 0.48 - 1.25);
+            paw_fl = tuck(-1., 1.);
+            paw_fr = tuck(1., 1.);
+            paw_bl = tuck(-1., -1.);
+            paw_br = tuck(1., -1.);
+            tail_wrap = 1.0;
             eye_open = 1.12;
             pupil_scale = 1.16;
+            jump_elevation = 2.12 + (roll_pitch - 0.16).sin() * 0.55 - (2. * roll_pitch).cos() * 0.5;
+        }
+    }
+
+    // Finish the skeleton before building ears, solving limbs and attaching the tail.
+    match clip_id {
+        ClipId::Idle | ClipId::Walk => {
+            head_offset.y += 2.8;
+            head_offset.z += 0.55;
+            if clip_id == ClipId::Walk {
+                head_offset.y -= 0.45;
+                head_pitch += 0.035;
+                tail_lift = 1.12;
+            }
+        }
+        ClipId::Run | ClipId::Roll => {} // Authored separately above.
+        ClipId::Sit | ClipId::Loading => {
+            chest.y += if clip_id == ClipId::Sit { 1.6 } else { 0.6 };
+            head_offset.y += if clip_id == ClipId::Sit { 3.2 } else { 2.1 };
+            head_offset.z = if clip_id == ClipId::Sit { 2.75 } else { 3.4 };
+            head_pitch += 0.1;
+            head_roll = (head_roll - 0.15) * 0.75;
+            head_yaw -= if clip_id == ClipId::Sit { 0.07 } else { 0.24 };
+            paw_fl = Vec3::new(-3.4, 0.0, 9.1);
+            paw_fr = Vec3::new(3.4, 0.0, 9.1);
+            paw_bl = Vec3::new(-7.35, 0.0, -4.0);
+            paw_br = Vec3::new(7.35, 0.0, -4.0);
+            tail_ground_lay = 1.0;
+        }
+        ClipId::LieDown | ClipId::Sleep | ClipId::WakeUp => {
+            let crouch = match clip_id {
+                ClipId::LieDown => smoothstep(0.34, 0.62, u),
+                ClipId::WakeUp => 1.0 - smoothstep(0.24, 0.41, u),
+                _ => 1.0,
+            };
+            let sit = if clip_id == ClipId::LieDown {
+                smoothstep(0.0, 0.28, u) * (1.0 - crouch)
+            } else {
+                0.0
+            };
+            let bow = if clip_id == ClipId::WakeUp {
+                smoothstep(0.35, 0.47, u) * (1.0 - smoothstep(0.61, 0.75, u))
+            } else {
+                0.0
+            };
+            let curl = if clip_id == ClipId::LieDown {
+                smoothstep(0.5, 0.81, u)
+            } else {
+                crouch
+            };
+            hip.y += 3.1 * sit + 2.0 * crouch;
+            hip.z -= 1.3 * sit;
+            let lower = crouch - curl;
+            chest.y += 1.6 * sit + 1.9 * crouch - 2.0 * bow;
+            head_offset.y += 2.8 * (1.0 - crouch) + 0.4 * sit - 2.1 * crouch - 4.2 * bow;
+            head_offset.z += 1.36 * crouch + 1.25 * sit;
+            head_offset.y += 3.7 * lower;
+            head_offset.x -= 2.6 * curl;
+            head_pitch += 0.15 * crouch + 0.13 * bow;
+            head_yaw -= 0.07 * sit + 0.49 * curl;
+            head_roll -= 0.19 * curl + 0.14 * sit;
+            ear_perk -= 0.14 * crouch;
+            tail_lift += (1.04 - tail_lift) * smoothstep(0.72, 1.0, u) + 0.12 * bow;
+            paw_fl.z += sit + 5.1 * bow;
+            paw_fr.z += sit + 5.1 * bow;
+        }
+        ClipId::LeftPaw | ClipId::RightPaw | ClipId::BothPaws => {
+            let both = clip_id == ClipId::BothPaws;
+            let hit = smoothstep(0.24, 0.4, u) * (1.0 - smoothstep(0.6, 0.96, u));
+            let lift = smoothstep(0.0, 0.24, u) * (1.0 - smoothstep(0.24, 0.4, u));
+            let rear = if both { 1.0 } else { 0.67 };
+            chest.y = 13.3 + lift * rear * 4.0 - hit * 3.0;
+            chest.z = half_len + hit * 2.7 - lift * 1.2;
+            hip.y = 12.5 - lift * rear * 4.8 + hit * 1.8;
+            hip.z = -half_len;
+            head_pitch *= 0.4;
+            squash_y = 1.0 + (squash_y - 1.) * 0.42;
+            head_offset.y = 11.7 - 0.95 * hit - 0.58 * lift;
+            head_offset.z = 3.35 - 1.25 * lift;
+            tail_lift -= lift * if both { 0.29 } else { 0.12 };
+            jump_elevation *= 0.21;
+            let rest = |s: f64| Vec3::new(s * stance_x, 0.0, half_len + 0.5);
+            paw_fl = if clip_id == ClipId::RightPaw {
+                rest(-1.)
+            } else {
+                black_cat::strike(u, -1., both, rest(-1.))
+            };
+            paw_fr = if clip_id == ClipId::LeftPaw {
+                rest(1.)
+            } else {
+                black_cat::strike(u, 1., both, rest(1.))
+            };
+            grounded.fl = paw_fl.y < 0.05;
+            grounded.fr = paw_fr.y < 0.05;
+        }
+        ClipId::SpinAndFall => {} // Authored separately above.
+        ClipId::PurrAndTurn => {
+            let turn = ((u - 0.138) / 0.723).clamp(0., 1.);
+            spin_yaw_offset = -turn * TAU + 0.11 * (TAU * turn).sin();
+            chest.y -= 1.1 * smoothstep(0.06, 0.15, u) * (1. - smoothstep(0.88, 0.97, u));
+            head_offset.y += 2.55;
+            tail_lift = 1.225;
+            hip.y -= 0.52;
+            tail_phase = u * TAU * 3.0;
+        }
+        ClipId::Stretch => {
+            head_offset.y -= 1.75;
+            head_offset.z += 1.0;
+            chest.y += 0.7;
+            head_pitch += 0.155;
+            tail_lift = 1.41;
+        }
+        ClipId::Meow => {
+            head_offset.y += 1.25;
+            head_pitch *= 1.28;
+            head_yaw -= 0.12;
+            hip.y += 2.45;
+            tail_lift = 1.075;
         }
     }
 
@@ -1032,84 +874,86 @@ pub fn evaluate_clip_pose(
         ear_flick_l,
         ear_flick_r,
         dyn_opts.ear_lag.unwrap_or(0.0),
+        ear_fold,
     );
 
     let is_stretch = clip_id == ClipId::Stretch;
-    let is_paw_swipe = matches!(clip_id, ClipId::LeftPaw | ClipId::RightPaw | ClipId::BothPaws);
     let is_loco = matches!(clip_id, ClipId::Walk | ClipId::Run);
 
-    let front_upper_l = leg_h
-        * if is_stretch {
-            0.82
-        } else if is_paw_swipe {
-            0.7
-        } else if is_loco {
-            0.64
-        } else {
-            0.56
-        };
-    let front_lower_l = leg_h
-        * if is_stretch {
-            0.84
-        } else if is_paw_swipe {
-            0.72
-        } else if is_loco {
-            0.66
-        } else {
-            0.58
-        };
-    let upper_l = leg_h * if is_loco { 0.64 } else { 0.56 };
-    let lower_l = leg_h * if is_loco { 0.66 } else { 0.58 };
+    // Keep the contact point fixed as weight moves through the shoulder.
+    let reach = match clip_id {
+        ClipId::Stretch | ClipId::WakeUp => 9.0,
+        ClipId::LeftPaw | ClipId::RightPaw | ClipId::BothPaws => 9.8,
+        ClipId::Walk => 7.85,
+        ClipId::Sit | ClipId::Loading => 8.1,
+        ClipId::SpinAndFall => black_cat::spin::reach(u),
+        _ => 7.2,
+    };
+    let rear = if clip_id == ClipId::SpinAndFall {
+        reach
+    } else if is_loco {
+        8.3
+    } else {
+        7.05
+    };
 
     let left_pad = matches!(clip_id, ClipId::LeftPaw | ClipId::BothPaws);
     let right_pad = matches!(clip_id, ClipId::RightPaw | ClipId::BothPaws);
 
-    let leg_fl = solve_two_bone_ik(
+    let solve_leg = |root, paw, upper, lower, bend| {
+        if clip_id == ClipId::Run {
+            gallop_leg(root, paw, bend)
+        } else {
+            solve_two_bone_ik(root, paw, upper, lower, bend)
+        }
+    };
+    let leg_fl = solve_leg(
         Vec3::new(
             chest.x - stance_x - if left_pad { 2.6 } else { 0.0 },
             chest.y - 1.4 + if left_pad { 2.2 } else { 0.0 },
             chest.z + if is_stretch { 0.6 } else { -0.3 },
         ),
         paw_fl,
-        front_upper_l,
-        front_lower_l,
+        reach,
+        reach,
         -1.0,
     );
-    let leg_fr = solve_two_bone_ik(
+    let leg_fr = solve_leg(
         Vec3::new(
             chest.x + stance_x + if right_pad { 2.6 } else { 0.0 },
             chest.y - 1.4 + if right_pad { 2.2 } else { 0.0 },
             chest.z + if is_stretch { 0.6 } else { -0.3 },
         ),
         paw_fr,
-        front_upper_l,
-        front_lower_l,
+        reach,
+        reach,
         -1.0,
     );
-    let leg_bl = solve_two_bone_ik(
+    let leg_bl = solve_leg(
         Vec3::new(hip.x - stance_x, hip.y - 1.0, hip.z + 0.3),
         paw_bl,
-        upper_l,
-        lower_l,
+        rear,
+        rear + 0.1,
         1.0,
     );
-    let leg_br = solve_two_bone_ik(
+    let leg_br = solve_leg(
         Vec3::new(hip.x + stance_x, hip.y - 1.0, hip.z + 0.3),
         paw_br,
-        upper_l,
-        lower_l,
+        rear,
+        rear + 0.1,
         1.0,
     );
 
-    let tail = build_12_seg_tail(
-        Vec3::new(hip.x, hip.y + 1.2, hip.z - 1.2),
-        species,
+    let tail = black_cat::tail(
+        hip,
+        p.tail_length,
+        clip_id,
+        u,
         tail_phase,
-        tail_amp,
         tail_lift,
+        tail_ground_lay,
         tail_wrap,
         tail_inertia,
-        tail_ground_lay,
         tail_tip_flick,
         tail_tip_shiver,
     );
@@ -1160,6 +1004,9 @@ pub fn evaluate_clip_pose(
         ball_curl,
         roll_pitch,
         belly_up,
+        tumble_brace,
+        tumble_rebound,
+        tumble_recovery,
         spin_yaw_offset,
         jump_elevation,
         squash_y,

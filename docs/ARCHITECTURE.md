@@ -1,4 +1,6 @@
-# PawCursor（喵鼠）技术架构设计文档（Rust + Tauri v2）
+# TailKitty 技术架构设计文档（Rust + Tauri v2）
+
+> 历史方案。当前版本使用纯 Rust 原生窗口，支持黑猫、橘猫和奶牛猫，按角色保存配色、体型与角色声音设置。构建方式与模块说明见[仓库首页](../README.md)。
 
 ## 1. 总体架构概览
 
@@ -75,7 +77,7 @@ flowchart TB
 - **全局左/右/中键点击与滚轮事件**：
   - **macOS 原生 FFI（`src-tauri/src/input_macos.rs`）**：直接链接系统 `CoreGraphics` 框架调用 `CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, button)` 检测全局左键（`0`）、右键（`1`）、中键（`2`）按下/抬起边缘，并通过 AppKit `NSEvent::addGlobalMonitorForEventsMatchingMask(NSEventMaskScrollWheel)` 捕获全局滚轮事件——**全程无需申请键盘监控类的侵入式辅助功能权限**。
   - **Windows / Linux（`device_query` / 原生 API）**：Windows 下通过 Win32 `GetAsyncKeyState`，Linux X11 下通过 `XQueryPointer` 采集全局按键状态。
-- **后台常驻生命期**：关闭控制中心主窗口时拦截 `CloseRequested` 并执行 `window.hide()`，保持菜单栏托盘与桌面鼠标宠物持续后台运行；仅在托盘菜单点击「退出 PawCursor」时彻底退出进程。
+- **后台常驻生命期**：关闭控制中心主窗口时拦截 `CloseRequested` 并执行 `window.hide()`，保持菜单栏托盘与桌面鼠标宠物持续后台运行；仅在托盘菜单点击「退出 TailKitty」时彻底退出进程。
 
 ---
 

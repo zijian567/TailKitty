@@ -1,9 +1,9 @@
-//! CPU rasterizer & pixel-format utilities for PawCursor v2 (`tiny-skia`).
+//! CPU rasterizer & pixel-format utilities for TailKitty v2 (`tiny-skia`).
 //! Includes:
 //! - Strict premultiplied RGBA -> premultiplied BGRA strided export (ZERO double-premultiplication)
 //! - 96x96 9-part depth-buffered SDF metaball engine (`sdf`) with RFC F1 f64 occlusion parity
 //! - Zero-font-dependency vector glyphs (`glyphs`)
-//! - Full flagship `StickerRenderer` (`sticker`) for all 7 species, 16 clips, yarn ball & world FX.
+//! - `StickerRenderer` (`sticker`) for both cats, 16 clips, yarn ball & world FX.
 
 pub mod glyphs;
 pub mod layout;

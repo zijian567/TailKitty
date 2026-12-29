@@ -1,6 +1,6 @@
-//! Pure Rust platform-independent core engine for PawCursor v2.
+//! Pure Rust platform-independent core engine for TailKitty v2.
 //! Provides display epoch isolation, tiered window hysteresis, immutable effect ownership,
-//! presentation geometry contracts, plus full `f64` 3D quadruped rig, 7 species, 16 clips,
+//! presentation geometry contracts, plus full `f64` 3D cat rig, 16 clips,
 //! deterministic `PetController`, and `YarnBallPhysics`.
 
 pub mod clips;
@@ -192,11 +192,6 @@ impl TierHysteresis {
         false
     }
 
-    pub fn force_tier(&mut self, tier: u32) {
-        self.current_tier = Self::quantize(tier);
-        self.shrink_candidate = None;
-        self.shrink_hold_sec = 0.0;
-    }
 }
 
 /// Three logical drawing layers mandated by RFC F3 (foreground > body > background).

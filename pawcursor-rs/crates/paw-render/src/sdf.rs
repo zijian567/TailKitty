@@ -10,10 +10,23 @@
 //! - Persistent `ContourPool`, `RimSpanPool`, and `RibbonScratch` -> LITERAL ZERO hot-path heap allocations!
 
 use paw_core::rig3d::{project_rig_pose, ProjectedPoint, ProjectedRig, RigPose3D};
-use paw_core::species::{EarStyle, SpeciesProfile, TailStyle};
+use paw_core::species::SpeciesProfile;
 use paw_core::types::js_round;
 use std::ops::Range;
 use tiny_skia::{Path, PathBuilder};
+
+mod coverage;
+mod creases;
+mod tail;
+
+pub(crate) use coverage::{blend_coverage, quantize_area};
+
+#[derive(Clone, Copy)]
+pub(crate) struct FurLayer {
+    pub part: usize,
+    pub dist: f32,
+    pub depth: f32,
+}
 
 pub const PART_BODY: usize = 0;
 pub const PART_LEG_FL: usize = 1;
@@ -104,6 +117,83 @@ impl RimSpanPool {
         self.weights.clear();
         self.normals.clear();
         self.ranges.clear();
+    }
+
+    // Only reshape visible creases. The contact geometry, depth tests and
+    // silhouette still use the full leg contours.
+    fn settle_leg_creases(&mut self, front: bool, overlap: f64) -> f64 {
+        let blend = smoothstep(0.05, 0.85, overlap);
+        if blend == 0. {
+            return 0.;
+        }
+        let mut revealed = 0_f64;
+        for span in &self.ranges {
+            // Mirrored contours run in opposite directions. Measure from
+            // the top of the visible span in character-local units.
+            let first = self.pts[span.start].y;
+            let last = self.pts[span.end - 1].y;
+            let top = first.min(last);
+            let height = (last - first).abs();
+            // Fade small occlusion fragments. Give shorter creases room
+            // to extend toward the ankle as the paws take the weight.
+            let exposure = smoothstep(1.8, 3.2, height);
+            let reach = 0.75 * (5. - height).max(0.);
+            // As the body lifts, reveal more of the ankle and knee bend.
+            // The hind crease turns over a shorter stretch of exposed leg.
+            let reveal = smoothstep(4., if front { 6.5 } else { 4.9 }, height);
+            revealed = revealed.max(blend * reveal);
+            for i in span.clone() {
+                let pt = &mut self.pts[i];
+                let t = ((pt.y - top) / height.max(1e-6)).clamp(0., 1.);
+                // Cubic Bézier offsets shape the centre and width of the
+                // crease. Its normal follows the projected knee in either view.
+                let u = 1. - t;
+                let bell = 4. * t * u;
+                let taper = bell * (0.72 + 0.28 * bell);
+                let tilt = self.normals[i].y;
+                let cubic = |a: f64, b: f64, c: f64, d: f64| {
+                    a * u * u * u + 3. * b * u * u * t + 3. * c * u * t * t + d * t * t * t
+                };
+                // Ease the start of the crease into the body. Projecting
+                // a tilted ribbon changes the coverage across its width,
+                // especially where the rear leg turns under the ankle.
+                let root = (1. - 6. * t).max(0.).powi(2);
+                let (bend, drop, width) = if front {
+                    // The foreleg leans inward while taking weight. Relax
+                    // the lean and the opening together as it straightens.
+                    let load = reveal * (1. - reveal).sqrt();
+                    let curve = cubic(0.098, -0.23, 0.152, 0.279)
+                        - tilt * (0.449 + 0.582 * tilt)
+                        - 0.031 * root;
+                    let edge = cubic(-0.041, 0.217, -0.106, -0.099) - 0.024 * tilt * tilt;
+                    let width = taper * (0.30 + 0.34 * t) + reveal * edge + 0.23 * bell * load;
+                    (
+                        0.13 - 0.24 * t * t + reveal * curve - 0.30 * load,
+                        0.37 * t + reveal * (0.486 * bell + 0.309 * root),
+                        width.max(0.051 * reveal * u),
+                    )
+                } else {
+                    let curve = cubic(-0.271, 0.092, 0.018, -0.312)
+                        + tilt * (0.641 * tilt - 0.202)
+                        + 0.257 * root;
+                    let edge = cubic(-0.122, 0.401, -0.429, 0.191) - 0.173 * tilt * tilt;
+                    let width = taper * (0.37 + 0.30 * t) + reveal * edge;
+                    (
+                        0.72 * u * u + 0.06 * t * t + reveal * curve,
+                        0.985 - 0.47 * t + reveal * (0.117 * bell - 0.195 * root),
+                        width.max(0.024 * reveal * u),
+                    )
+                };
+                pt.x += blend * self.normals[i].x * bend;
+                pt.y += blend * (drop + reach * t);
+                let old = self.weights[i] as f64;
+                self.weights[i] = (old + blend * (exposure * width.max(0.) - old)) as f32;
+            }
+        }
+        // Avoid painting a hairline on fully faded overlap fragments.
+        self.ranges
+            .retain(|span| self.weights[span.clone()].iter().any(|&w| w > 0.06));
+        revealed
     }
 }
 
@@ -205,6 +295,8 @@ pub struct MultiPartSdfCompositor {
     /// Single contiguous fixed buffer: 9 part SDF + 9 part depth + union + scratchA + scratchB.
     grid_buf: Vec<f32>,
 
+    ear_profile: f64,
+    leg_overlap: f64,
     part_active: [bool; PART_COUNT],
     part_min_c: [usize; PART_COUNT],
     part_max_c: [usize; PART_COUNT],
@@ -269,6 +361,8 @@ impl MultiPartSdfCompositor {
             rows,
             plane_len,
             grid_buf,
+            ear_profile: 0.,
+            leg_overlap: 0.,
             part_active: [false; PART_COUNT],
             part_min_c: [cols - 1; PART_COUNT],
             part_max_c: [0; PART_COUNT],
@@ -320,17 +414,14 @@ impl MultiPartSdfCompositor {
         PLANE_UNION * self.plane_len
     }
 
-    pub fn union_sdf(&self) -> &[f32] {
-        let off = self.union_offset();
-        &self.grid_buf[off..off + self.plane_len]
-    }
-
     /// Test helper for P2-03: allows forcing `march_stamp` near `u32::MAX` to verify rollover.
     pub fn set_march_stamp_for_test(&mut self, stamp: u32) {
         self.march_stamp = stamp;
     }
 
     pub fn begin(&mut self, center_x: f64, center_y: f64, cell_size: f64) {
+        self.ear_profile = 0.;
+        self.leg_overlap = 0.;
         let cx = if center_x.is_finite() { center_x } else { 0.0 };
         let cy = if center_y.is_finite() { center_y } else { 0.0 };
         self.cell_size = if cell_size.is_finite() {
@@ -805,6 +896,79 @@ impl MultiPartSdfCompositor {
         a + (b - a) * ty
     }
 
+    pub(crate) fn union_distance(&self, x: f64, y: f64) -> f64 {
+        self.sample_plane(PLANE_UNION, x, y)
+    }
+
+    // Depth planes extend beyond each silhouette for rim extraction.
+    // Interpolate distance and depth at the same point before sorting parts.
+    #[inline]
+    fn visit_fur(&self, x: f64, y: f64, margin: f32, mut visit: impl FnMut(usize, f32, f32)) {
+        let col = (x - self.origin_x) / self.cell_size;
+        let row = (y - self.origin_y) / self.cell_size;
+        if col < 0. || row < 0. || col >= (self.cols - 1) as f64 || row >= (self.rows - 1) as f64 {
+            return;
+        }
+        let cell = row as usize * self.cols + col as usize;
+        let u = col.fract() as f32;
+        let v = row.fract() as f32;
+        let sample = |offset: usize| {
+            let grid = &self.grid_buf;
+            let i = offset + cell;
+            let j = i + self.cols;
+            let a = grid[i] + (grid[i + 1] - grid[i]) * u;
+            let b = grid[j] + (grid[j + 1] - grid[j]) * u;
+            a + (b - a) * v
+        };
+        for part in 0..PART_COUNT {
+            let offset = self.part_sdf_offset(part);
+            if self.grid_buf[offset + cell] > 2.0 {
+                continue;
+            }
+            let dist = sample(offset);
+            if dist <= margin {
+                visit(part, dist, sample(self.part_depth_offset(part)));
+            }
+        }
+    }
+
+    pub(crate) fn fur_surface(&self, x: f64, y: f64) -> Option<(usize, f64)> {
+        let mut surface = None;
+        let mut front = NEG_INF_DEPTH as f32;
+        self.visit_fur(x, y, 0.08, |part, _, depth| {
+            if depth > front {
+                front = depth;
+                surface = Some((part, depth as f64));
+            }
+        });
+        surface
+    }
+
+    /// The union mask already covers the exterior edge. Blend only where
+    /// two parts overlap, never against an arbitrary background coat color.
+    pub(crate) fn fur_layers(&self, x: f64, y: f64, scale: f32) -> Option<(FurLayer, Option<FurLayer>)> {
+        let mut nearest = None;
+        let mut first = None;
+        let mut second = None;
+        let edge = 0.5 / scale;
+        self.visit_fur(x, y, 1.5, |part, dist, depth| {
+            let layer = FurLayer { part, dist, depth };
+            if nearest.is_none_or(|p: FurLayer| dist < p.dist) {
+                nearest = Some(layer);
+            }
+            if dist > edge || depth <= NEG_INF_DEPTH as f32 * 0.5 {
+                return;
+            }
+            if first.is_none_or(|p: FurLayer| depth > p.depth) {
+                second = first.replace(layer);
+            } else if second.is_none_or(|p: FurLayer| depth > p.depth) {
+                second = Some(layer);
+            }
+        });
+        // Smooth unions can bridge a gap outside both individual surfaces.
+        first.or(nearest).map(|front| (front, second))
+    }
+
     pub fn sample_part_depth(&self, part: usize, x: f64, y: f64) -> f64 {
         if part >= PART_COUNT || !self.part_active[part] {
             return NEG_INF_DEPTH;
@@ -816,6 +980,30 @@ impl MultiPartSdfCompositor {
         }
         let idx = self.part_depth_offset(part) + (r as usize) * self.cols + (c as usize);
         self.grid_buf[idx] as f64
+    }
+
+    /// Fade the skull seam where the ear roots merge into the head.
+    pub(crate) fn ear_coverage(&self, x: f64, y: f64) -> f64 {
+        let edge = self.sample_plane(PART_EAR_L, x, y).min(self.sample_plane(PART_EAR_R, x, y));
+        1. - smoothstep(-0.5, 1.0, edge)
+    }
+
+    /// Taper the nearer ear's edge into the forehead.
+    pub(crate) fn ear_rim_visibility(&self, x: f64, y: f64) -> f64 {
+        smoothstep(-1.0, 1.5, self.sample_plane(PART_SKULL, x, y))
+    }
+
+    /// Only the visible part of a limb should hide an eye. Depth planes
+    /// extend past the contour to support rim sampling, so depth alone
+    /// would cut off the entire spiral as a paw passes the cheek.
+    pub(crate) fn limb_coverage(&self, x: f64, y: f64, depth: f64) -> f64 {
+        let mut nearest = INF_DIST;
+        for part in [PART_LEG_FL, PART_LEG_FR, PART_LEG_BL, PART_LEG_BR] {
+            if self.sample_part_depth(part, x, y) > depth {
+                nearest = nearest.min(self.sample_plane(part, x, y));
+            }
+        }
+        1. - smoothstep(-0.25, 0.25, nearest)
     }
 
     pub fn max_other_depth(&self, x: f64, y: f64, exclude_mask: u32) -> f64 {
@@ -893,6 +1081,26 @@ impl MultiPartSdfCompositor {
         );
     }
 
+    /// Contour smoothing rounds off the exposed tip of the far ear when
+    /// the ears line up. Restore the apex in local units, inside the paper.
+    pub(crate) fn restore_ear_tip(&self, rig: &ProjectedRig, fur: &mut ContourPool) {
+        if self.ear_profile == 0. {
+            return;
+        }
+        let tip = if rig.ear_l_tip.depth < rig.ear_r_tip.depth {
+            rig.ear_l_tip
+        } else {
+            rig.ear_r_tip
+        };
+        let radius_squared = 1.65 * 1.65;
+        for pt in &mut fur.points {
+            let d2 = (pt.x - tip.sx).powi(2) + (pt.y - tip.sy).powi(2);
+            if d2 < radius_squared {
+                pt.y -= 0.43 * self.ear_profile * (1. - d2 / radius_squared).powi(2);
+            }
+        }
+    }
+
     /// Zero-allocation depth-edge rim span extractor using `f32` weights matching TS `Float32Array` (P1-01, P2-01!).
     pub fn extract_part_rim_spans_into(
         &mut self,
@@ -902,10 +1110,36 @@ impl MultiPartSdfCompositor {
         depth_hi: f64,
         out: &mut RimSpanPool,
     ) {
+        self.extract_rims_with_creases(part, exclude_mask, depth_lo, depth_hi, out);
+    }
+
+    /// Return the exposed fraction of the crease for the planted-paw blend.
+    pub(crate) fn extract_rims_with_creases(
+        &mut self,
+        part: usize,
+        exclude_mask: u32,
+        depth_lo: f64,
+        depth_hi: f64,
+        out: &mut RimSpanPool,
+    ) -> f64 {
         out.clear();
         if part >= PART_COUNT || !self.part_active[part] {
-            return;
+            return 0.;
         }
+        let rim_bias = if matches!(part, PART_EAR_L | PART_EAR_R) {
+            0.45 * self.ear_profile
+        } else {
+            0.
+        };
+        // A fine crease can run closer to the outer edge when one leg
+        // is directly in front of the other.
+        let overlap = if (PART_LEG_FL..=PART_LEG_BR).contains(&part) {
+            self.leg_overlap
+        } else {
+            0.
+        };
+        let inset = 1. - 0.62 * overlap;
+        let width = 1. - 0.45 * overlap;
         let c0 = self.part_min_c[part].saturating_sub(2).max(1);
         let c1 = (self.part_max_c[part] + 2).min(self.cols - 2);
         let r0 = self.part_min_r[part].saturating_sub(2).max(1);
@@ -957,8 +1191,8 @@ impl MultiPartSdfCompositor {
                 }
                 let inside_outer = -self.sample_plane(PLANE_UNION, curr.x, curr.y);
                 let overlap_w = smoothstep(depth_lo, depth_hi, my_d - other_d);
-                let inner_mask = smoothstep(0.65, 2.25, inside_outer);
-                self.rim_raw_w.push((overlap_w * inner_mask) as f32);
+                let inner_mask = smoothstep(0.65 * inset, 2.25 * inset, inside_outer + rim_bias);
+                self.rim_raw_w.push((overlap_w * inner_mask * width) as f32);
             }
 
             // Two passes of 0.25/0.5/0.25 smoothing storing intermediate weights as `f32` matching TS Float32Array (P2-01!)
@@ -1034,6 +1268,7 @@ impl MultiPartSdfCompositor {
         }
 
         self.rim_contour_scratch = contour_pool;
+        out.settle_leg_creases(matches!(part, PART_LEG_FL | PART_LEG_FR), overlap)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1286,6 +1521,84 @@ fn taubin_smooth_double_buffered(
     }
 }
 
+// As the feet settle, the near and far legs overlap in profile. Use their
+// projected separation in local units so the taper also works between views.
+fn recovery_leg_overlap(rig: &ProjectedRig, pose: &RigPose3D) -> f64 {
+    let spread = ((rig.leg_fl.paw.sx - rig.leg_fr.paw.sx).abs()
+        + (rig.leg_bl.paw.sx - rig.leg_br.paw.sx).abs())
+        * 0.5;
+    pose.tumble_recovery * (1. - smoothstep(0., 2. * 2.95, spread))
+}
+
+fn hind_kick(pose: &RigPose3D) -> f64 {
+    let span = pose.hip.x - pose.leg_bl.paw.x;
+    (-pose.belly_up).clamp(0., 1.) * pose.tumble_brace * smoothstep(10., 14., span)
+}
+
+/// Use the same falloff for the fur, the paper and the overlapping star rim.
+pub(crate) fn pad_influence(rig: &ProjectedRig, x: f64, y: f64) -> f64 {
+    let paw = rig.leg_bl.paw;
+    1. - smoothstep(4.5, 8., (x - paw.sx).hypot(y - paw.sy))
+}
+
+/// As the raised pad rolls outward, its outer lip faces the viewer.
+pub(crate) fn pad_roll(rig: &ProjectedRig) -> f64 {
+    let dx = rig.leg_bl.hip.sx - rig.leg_bl.paw.sx;
+    smoothstep(0., 1., dx) * (1. - smoothstep(1., 1.8, dx))
+}
+
+/// Round the raised hind pad toward the hip without moving the depth field.
+/// Return the projected curl so the rear stars share the same contact.
+pub(crate) fn round_kicking_pad(
+    pose: &RigPose3D,
+    rig: &ProjectedRig,
+    fur: &mut ContourPool,
+    paper: &mut ContourPool,
+) -> f64 {
+    if pose.tumble_rebound <= 0. {
+        return 0.;
+    }
+
+    // Keep a foreshortened pad centred over the ankle.
+    let span = pose.hip.x - pose.leg_bl.paw.x;
+    let leg = rig.leg_bl;
+    let dx = leg.hip.sx - leg.paw.sx;
+    let reach = dx.hypot(leg.hip.sy - leg.paw.sy);
+    let curl = hind_kick(pose) * pose.tumble_rebound * smoothstep(13., 14., reach);
+    if curl <= 0. {
+        return 0.;
+    }
+
+    let pull = dx * (0.12 + 0.10 * (span - 14.).clamp(0., 1.));
+    // Limit the extra travel of the paper rim on long, oblique kicks.
+    let rim_pull = pull + (1.7 * pull).clamp(-0.26, 0.26);
+    // The pad flexes most near the crown when the ankle is upright.
+    let upright = 1. - smoothstep(1., 1.8, dx.abs());
+    let roll = pad_roll(rig);
+    for (outline, shift, flex, roll) in [(fur, pull, upright, roll), (paper, rim_pull, 0., 0.)] {
+        for pt in &mut outline.points {
+            let weight = curl * pad_influence(rig, pt.x, pt.y);
+            let height = leg.paw.sy - pt.y;
+            let crest = smoothstep(0.5, 1.4, height);
+            let bend = 0.06 * smoothstep(0., 0.6, height) - 0.09 * crest;
+            // As the pad rolls over, its heel rounds out before it narrows
+            // towards the ankle. Keep the paper edge independent of the fur.
+            let heel = smoothstep(0., 1.6, -height) * (1. - smoothstep(1.6, 2.8, -height));
+            let spread = 0.0115 * (pt.x - leg.paw.sx) * heel;
+            // Round the outer edge continuously from the toe into the ankle.
+            let toe = smoothstep(0., 1.25, height);
+            let crown = smoothstep(0.9, 1.8, height);
+            let ankle = 1. - smoothstep(-2.4, -1., height);
+            let edge = 0.063 * toe + 0.108 * crown - 0.149 * crest
+                + 0.002 * (heel + ankle - 1.);
+            let outer = roll * smoothstep(0.5, 2., leg.paw.sx - pt.x);
+            pt.x += weight * (shift + flex * (dx * bend + spread) + outer * edge);
+            pt.y += weight * (0.24 - 0.03 * flex * crest);
+        }
+    }
+    curl
+}
+
 /// Populates a character-local 9-part depth-buffered SDF (`MultiPartSdfCompositor`) for `pose`/`species`
 /// and composes the hierarchical union field. Mirrors `populateCharacterSdf()` in `stickerRenderer.ts`.
 pub fn populate_character_sdf(
@@ -1303,84 +1616,201 @@ pub fn populate_character_sdf(
         raw_local
     };
 
-    let field_cy = if head_only {
-        -4.0
-    } else {
-        -(p.leg_length + p.head_radius_y) * 0.72
-    };
-    sdf.begin(0.0, field_cy, if head_only { 1.08 } else { 1.32 });
+    // A narrow tail tip and pointed ears need more than one sample across
+    // their diameter. Keep the same 96x96 pool, with space for a full gallop.
+    sdf.begin(
+        0.0,
+        if head_only { -4.0 } else { -15.0 },
+        if head_only { 0.60 } else { 0.98 },
+    );
 
     if !head_only {
-        let r_hip = p.hip_radius + pose.ball_curl * 1.8;
-        let r_chest = p.chest_radius + pose.ball_curl * 1.8;
-        let r_mid = (r_hip + r_chest) * 0.51;
+        // The side roll brings the haunch, shoulder and two upper legs
+        // into the same projected area. Compress the torso at contact so
+        // the blended capsules don't fill the gap between the raised legs.
+        let brace = pose.tumble_brace;
+        let side = (-pose.belly_up).clamp(0., 1.);
+        let rolled = smoothstep(0.75, 0.94, side);
+        let r_hip = p.hip_radius * (1. - 0.11 * brace - 0.06 * side) + pose.ball_curl * 1.8;
+        let r_chest = p.chest_radius * (1. - 0.10 * brace - 0.16 * side) + pose.ball_curl * 1.8;
+        let r_mid = (r_hip + r_chest) * (0.51 - 0.045 * brace - 0.09 * side);
 
         sdf.add_capsule(PART_BODY, rig.hip.sx, rig.hip.sy, rig.hip.depth, rig.spine.sx, rig.spine.sy, rig.spine.depth, r_hip, r_mid, 2.6);
         sdf.add_capsule(PART_BODY, rig.spine.sx, rig.spine.sy, rig.spine.depth, rig.chest.sx, rig.chest.sy, rig.chest.depth, r_mid, r_chest, 2.6);
         sdf.add_capsule(PART_BODY, rig.chest.sx, rig.chest.sy, rig.chest.depth, rig.neck.sx, rig.neck.sy, rig.neck.depth, r_chest * 0.84, p.head_radius_x * 0.52, 2.2);
 
-        let limb_r = p.limb_radius;
+        let overlap = recovery_leg_overlap(&rig, pose);
+        sdf.leg_overlap = overlap;
         for (part_id, limb) in [
             (PART_LEG_FL, rig.leg_fl),
             (PART_LEG_FR, rig.leg_fr),
             (PART_LEG_BL, rig.leg_bl),
             (PART_LEG_BR, rig.leg_br),
         ] {
-            sdf.add_capsule(part_id, limb.hip.sx, limb.hip.sy, limb.hip.depth, limb.knee.sx, limb.knee.sy, limb.knee.depth, limb_r * 1.1, limb_r * 0.9, 1.4);
-            sdf.add_capsule(part_id, limb.knee.sx, limb.knee.sy, limb.knee.depth, limb.paw.sx, limb.paw.sy, limb.paw.depth, limb_r * 0.9, limb_r * 0.88, 1.2);
+            // The rig's paw is a ground contact, not the centre of a disc.
+            // Preserve the ankle bend while letting the toes lead the step.
+            let front = part_id == PART_LEG_FL || part_id == PART_LEG_FR;
+            // On the back the upper forepaw drops across the chest.
+            // The lower foreleg folds under it, while the opposite
+            // hind knee rounds out as it takes the weight of the hip.
+            let raised = if part_id == PART_LEG_FL { rolled } else { 0. };
+            let folded = if part_id == PART_LEG_FR { rolled } else { 0. };
+            let haunch = if part_id == PART_LEG_BR { rolled } else { 0. };
+            let mut paw = limb.paw;
+            paw.sy += 0.21 * raised;
+            let mut knee = limb.knee;
+            // The front legs straighten under the shoulders while the
+            // hind knees still bend forward over the planted feet.
+            let soften = 0.68 - 0.26 * brace + 0.46 * side - 0.06 * raised - 0.14 * folded
+                + pose.tumble_recovery * if front { 0.28 } else { -0.22 }
+                + if front { 0. } else { 0.04 * overlap };
+            knee.sx += ((limb.hip.sx + paw.sx) * 0.5 - knee.sx) * soften;
+            knee.sy += ((limb.hip.sy + paw.sy) * 0.5 - knee.sy) * soften;
+            knee.depth += ((limb.hip.depth + paw.depth) * 0.5 - knee.depth) * soften;
+            // During the roll, the raised left hind paw turns edge-on
+            // in front of the star orbit. Its ankle stays rounded.
+            let kick = if part_id == PART_LEG_BL && side > 0. {
+                hind_kick(pose)
+            } else {
+                0.
+            };
+            let knee_r = 2.95 + 0.10 * (kick + overlap) + 0.26 * haunch - 0.14 * raised;
+            let tuck = 0.18 * kick + 0.09 * folded;
+            let pad_delta = overlap * if front { -0.35 } else { 0.06 } - tuck;
+            let toe_r = 2.72 - 0.05 * overlap - tuck;
+            // The forefeet take the weight first. The hind toes roll
+            // forward from the heel as the cat finishes standing.
+            let floor = (1.0 - pose.belly_up.abs()) * (1.0 - pose.ball_curl);
+            let pad_height = 2.38 - 1.42 * side + overlap * if front { -0.06 } else { 0.20 };
+            let pad_y = paw.sy - pad_height * floor + 0.20 * kick;
+            let reach = if front { 1.72 - 0.08 * overlap } else { 0.9 + 0.8 * overlap };
+            let angle = facing_angle_rad + pose.spin_yaw_offset;
+            let pad_x = if front { paw.sx } else { paw.sx - 0.13 * overlap * angle.cos() };
+            let toe_x = pad_x + angle.cos() * reach * floor;
+            let toe_y = pad_y + angle.sin() * reach * floor * 0.375;
+            sdf.add_capsule(
+                part_id,
+                limb.hip.sx,
+                limb.hip.sy,
+                limb.hip.depth,
+                knee.sx,
+                knee.sy,
+                knee.depth,
+                3.72 - 0.74 * (brace - overlap) - 0.23 * folded,
+                knee_r,
+                1.05,
+            );
+            sdf.add_capsule(
+                part_id, knee.sx, knee.sy, knee.depth, pad_x, pad_y, paw.depth, knee_r, 2.9 + pad_delta, 1.0,
+            );
+            sdf.add_capsule(
+                part_id, pad_x, pad_y, paw.depth, toe_x, toe_y, paw.depth, 2.95 + pad_delta, toe_r, 0.65,
+            );
         }
 
-        if matches!(species.tail_style, TailStyle::Puff | TailStyle::Stub) {
-            let tip = rig.tail[4.min(rig.tail.len() - 1)];
-            sdf.add_ellipse(PART_TAIL, tip.sx, tip.sy, tip.depth, p.tail_base_radius, p.tail_base_radius, p.tail_base_radius, 0.0, 1.4);
-        } else {
-            let n_seg = rig.tail.len() - 1;
-            for i in 0..n_seg {
-                let r0 = p.tail_base_radius * (1.0 - (i as f64 / n_seg as f64) * 0.25);
-                let r1 = p.tail_base_radius * (1.0 - ((i + 1) as f64 / n_seg as f64) * 0.25);
-                sdf.add_capsule(PART_TAIL, rig.tail[i].sx, rig.tail[i].sy, rig.tail[i].depth, rig.tail[i + 1].sx, rig.tail[i + 1].sy, rig.tail[i + 1].depth, r0, r1, 0.8);
-            }
+        let n_seg = rig.tail.len() - 1;
+        let taper = 0.625;
+        // As the tail rises clear of the haunch, taper the shaft
+        // more gently towards its rounded tip.
+        let lift = smoothstep(0., 0.05, pose.tumble_recovery);
+        let settled = smoothstep(0.8, 1., pose.tumble_recovery);
+        let radius = |t: f64| {
+            p.tail_base_radius * (1. - t * taper) - lift * (0.35 - 0.20 * t * (1. + t))
+                + settled * (t * (0.034 - 0.11 * t) + 0.086 * t.powi(16))
+        };
+        for i in 0..n_seg {
+            let r0 = radius(i as f64 / n_seg as f64);
+            let r1 = radius((i + 1) as f64 / n_seg as f64);
+            // Round the tip without extending the silhouette past the final joint.
+            let a = rig.tail[i];
+            let b = rig.tail[i + 1];
+            let inset = if i + 1 == n_seg { 0.058 * settled } else { 0. };
+            sdf.add_capsule(
+                PART_TAIL,
+                a.sx,
+                a.sy,
+                a.depth,
+                b.sx + (a.sx - b.sx) * inset,
+                b.sy + (a.sy - b.sy) * inset,
+                b.depth + (a.depth - b.depth) * inset,
+                r0,
+                r1,
+                0.8,
+            );
         }
     }
 
-    sdf.add_ellipse(PART_SKULL, rig.head.sx, rig.head.sy, rig.head.depth, p.head_radius_x, p.head_radius_y, p.head_radius_z, pose.head_roll * 0.55, 2.0);
-    if p.snout_protrusion > 0.25 {
-        let snout = rig.project_head_local(0.0, -p.head_radius_y * 0.24, p.head_radius_z * (0.76 + p.snout_protrusion * 0.5));
-        sdf.add_ellipse(PART_SKULL, snout.pt.sx, snout.pt.sy, snout.pt.depth, p.head_radius_x * 0.38, p.head_radius_y * 0.35, p.head_radius_z * 0.32, pose.head_roll * 0.5, 1.9);
+    // Project all three principal axes of the head. The covariance
+    // eigenvalues give the silhouette even in profile and mid-roll.
+    let mut xx = 0.0;
+    let mut yy = 0.0;
+    let mut xy = 0.0;
+    for (x, y, z) in [
+        (p.head_radius_x, 0., 0.),
+        (0., p.head_radius_y, 0.),
+        (0., 0., p.head_radius_z + 0.17 * pose.tumble_recovery),
+    ] {
+        let axis = rig.project_head_local(x, y, z).pt;
+        let (dx, dy) = (axis.sx - rig.head.sx, axis.sy - rig.head.sy);
+        xx += dx * dx;
+        yy += dy * dy;
+        xy += dx * dy;
     }
+    let diff = (xx - yy).hypot(2.0 * xy);
+    let angle = 0.5 * (2.0 * xy).atan2(xx - yy);
+    sdf.add_ellipse(
+        PART_SKULL,
+        rig.head.sx,
+        rig.head.sy,
+        rig.head.depth,
+        ((xx + yy + diff) * 0.5).sqrt(),
+        ((xx + yy - diff) * 0.5).max(0.25).sqrt(),
+        p.head_radius_z,
+        angle,
+        2.0,
+    );
 
+    // In profile the near ear sits inside the far ear. As their tips
+    // line up, sharpen the roots and let the rim approach the silhouette.
+    let separation = (rig.ear_l_tip.sx - rig.ear_r_tip.sx).abs();
+    let fold = pose.tumble_recovery * (1. - smoothstep(0., 9., separation));
+    let profile = smoothstep(0.05, 1., pose.tumble_recovery) * (1. - smoothstep(0.5, 2., separation));
+    sdf.ear_profile = profile;
+    let mid_depth = (rig.ear_l_tip.depth + rig.ear_r_tip.depth) * 0.5;
     let ear_defs: [(usize, ProjectedPoint, ProjectedPoint); 2] = [
         (PART_EAR_L, rig.ear_l_base, rig.ear_l_tip),
         (PART_EAR_R, rig.ear_r_base, rig.ear_r_tip),
     ];
     for (part_id, base, tip) in ear_defs {
-        match species.ear_style {
-            EarStyle::Round => {
-                sdf.add_ellipse(part_id, (base.sx + tip.sx) * 0.5, (base.sy + tip.sy) * 0.5, (base.depth + tip.depth) * 0.5, p.ear_base_width * 0.88, p.ear_base_width * 0.88, p.ear_base_width * 0.6, 0.0, 1.4);
-            }
-            EarStyle::Bunny | EarStyle::FloppyDrop => {
-                let w = p.ear_base_width * 0.64;
-                sdf.add_capsule(part_id, base.sx, base.sy, base.depth, tip.sx, tip.sy, tip.depth, w, w * 0.72, 1.4);
-            }
-            EarStyle::Cat | EarStyle::PugFold => {
-                let dx = tip.sx - base.sx;
-                let dy = tip.sy - base.sy;
-                let len_raw = dx.hypot(dy);
-                let len = if len_raw == 0.0 { 1.0 } else { len_raw };
-                let px = (-dy / len) * p.ear_base_width * 0.84;
-                let py = (dx / len) * p.ear_base_width * 0.84;
-                let anchor_x = base.sx - (dx / len) * 2.8;
-                let anchor_y = base.sy - (dy / len) * 2.8;
-                sdf.add_rounded_triangle(part_id, anchor_x - px, anchor_y - py, tip.sx, tip.sy, anchor_x + px, anchor_y + py, base.depth, tip.depth, 1.45, 2.4);
-            }
-        }
+        let dx = tip.sx - base.sx;
+        let dy = tip.sy - base.sy;
+        let len_raw = dx.hypot(dy);
+        let len = if len_raw == 0.0 { 1.0 } else { len_raw };
+        // Lift the near tip and open its base as the head settles.
+        let near = smoothstep(-1., 1., tip.depth - mid_depth);
+        let lean = 0.12 * dx * profile;
+        let width_factor = 0.84 - 0.17 * fold + (0.06 + 0.07 * near) * profile;
+        let corner = 0.9 - 0.12 * fold - (0.1 - 0.06 * near) * profile;
+        let px = (-dy / len) * p.ear_base_width * width_factor;
+        let py = (dx / len) * p.ear_base_width * width_factor;
+        let anchor_x = base.sx - (dx / len) * 2.8 + 2. * lean;
+        let anchor_y = base.sy - (dy / len) * 2.8;
+        sdf.add_rounded_triangle(
+            part_id,
+            anchor_x - px,
+            anchor_y - py,
+            tip.sx + lean,
+            tip.sy - 0.65 * near * profile,
+            anchor_x + px,
+            anchor_y + py,
+            base.depth,
+            tip.depth,
+            corner,
+            2.4,
+        );
     }
 
-    let spine_dy = (pose.chest.y - pose.hip.y).max(0.0);
-    let upright_factor = (spine_dy / 10.0).clamp(0.0, 1.0);
-    let tight_limbs = upright_factor.max(pose.ball_curl);
-    let leg_blend_k = 0.65 + 2.6 * (1.0 - tight_limbs);
-    sdf.compose_union(leg_blend_k, 1.85);
+    sdf.compose_union(2.0, 2.45 - 1.75 * profile);
     rig
 }
 
@@ -1489,20 +1919,4 @@ pub fn append_tapered_ribbon_to_builder(
     pb.line_to(scratch.right[0].x as f32, scratch.right[0].y as f32);
     pb.close();
     true
-}
-
-/// Builds a tapered, feathered closed ribbon path using caller-owned `RibbonScratch` (zero scratch allocs!).
-pub fn build_tapered_ribbon_path_with_scratch(
-    pts: &[Point2D],
-    half_widths: &[f64],
-    normals: Option<&[Point2D]>,
-    inward_shift: f64,
-    scratch: &mut RibbonScratch,
-) -> Option<Path> {
-    let mut pb = PathBuilder::new();
-    if append_tapered_ribbon_to_builder(&mut pb, pts, half_widths, normals, inward_shift, scratch) {
-        pb.finish()
-    } else {
-        None
-    }
 }

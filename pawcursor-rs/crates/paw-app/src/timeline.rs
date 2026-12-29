@@ -20,7 +20,8 @@
 //!    while post-resume clicks captured in the same pump are preserved, and signals silent cancellation.
 
 use crate::prefs_shared::{apply_prefs_delta, PrefsDelta};
-use paw_core::controller::{GrabOptions, GrabSource, PetController, SoundEvent};
+use crate::tray::{StampedTrayAction, TrayAction};
+use paw_core::controller::{GrabOptions, GrabSource, PetController, SoundEvent, SoundKind};
 use paw_core::rig3d::RigPose3D;
 use paw_core::types::PetSettings;
 use paw_core::DisplayKey;
@@ -97,9 +98,11 @@ pub fn append_resume_cursor_sync(
 pub enum ControlActionKind {
     TogglePause,
     TriggerMeow,
-    SetSpecies(String),
     SetSize(f64),
     ToggleSound,
+    ToggleInteractionSound,
+    ToggleCharacterSound,
+    ToggleSoundItem(SoundKind),
     SetVolume(f64),
     OpenPreferences,
     Quit,
@@ -113,6 +116,37 @@ pub struct StampedControlAction {
     pub seq: u64,
     pub ts_ms: f64,
     pub kind: ControlActionKind,
+}
+
+/// Tray and preferences edits use the same field-specific updates on both platforms.
+impl From<StampedTrayAction> for StampedControlAction {
+    fn from(action: StampedTrayAction) -> Self {
+        use ControlActionKind as Kind;
+        let kind = match action.action {
+            TrayAction::TogglePause => Kind::TogglePause,
+            TrayAction::TriggerMeow => Kind::TriggerMeow,
+            TrayAction::SetSpecies(id) => Kind::PrefsDelta(PrefsDelta::SetSpecies(id)),
+            TrayAction::SetSize(size) => Kind::SetSize(size),
+            TrayAction::ToggleSound => Kind::ToggleSound,
+            TrayAction::ToggleInteractionSound => Kind::ToggleInteractionSound,
+            TrayAction::ToggleCharacterSound => Kind::ToggleCharacterSound,
+            TrayAction::ToggleSoundItem(kind) => Kind::ToggleSoundItem(kind),
+            TrayAction::SetSoundItemVolume(kind, level) => {
+                Kind::PrefsDelta(PrefsDelta::SetSoundItemVolume(kind, level))
+            }
+            TrayAction::SetVolume(level) => Kind::SetVolume(level),
+            TrayAction::SetInteractionVolume(level) => {
+                Kind::PrefsDelta(PrefsDelta::SetInteractionVolume(level))
+            }
+            TrayAction::SetCharacterVolume(level) => {
+                Kind::PrefsDelta(PrefsDelta::SetCharacterVolume(level))
+            }
+            TrayAction::SetLanguage(lang) => Kind::PrefsDelta(PrefsDelta::SetLanguage(lang.into())),
+            TrayAction::OpenPreferences => Kind::OpenPreferences,
+            TrayAction::Quit => Kind::Quit,
+        };
+        Self { seq: action.seq, ts_ms: action.ts_ms, kind }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -403,19 +437,25 @@ pub fn apply_sequenced_control_actions(
                     out.trigger_meow_seq = Some(act.seq);
                 }
             }
-            ControlActionKind::SetSpecies(sp) => {
-                settings.species_id = sp;
-                settings.custom_primary_color = None;
-                settings.custom_secondary_color = None;
-                settings.custom_eye_color = None;
-                out.settings_dirty = true;
-            }
             ControlActionKind::SetSize(sz) => {
                 settings.size = sz;
                 out.settings_dirty = true;
             }
             ControlActionKind::ToggleSound => {
                 settings.sound_enabled = !settings.sound_enabled;
+                out.settings_dirty = true;
+            }
+            ControlActionKind::ToggleInteractionSound => {
+                settings.interaction_sound_enabled = !settings.interaction_sound_enabled;
+                out.settings_dirty = true;
+            }
+            ControlActionKind::ToggleCharacterSound => {
+                settings.character_sound_enabled = !settings.character_sound_enabled;
+                out.settings_dirty = true;
+            }
+            ControlActionKind::ToggleSoundItem(kind) => {
+                let item = settings.sound_mut(kind);
+                item.enabled = !item.enabled;
                 out.settings_dirty = true;
             }
             ControlActionKind::SetVolume(vol) => {
@@ -433,6 +473,13 @@ pub fn apply_sequenced_control_actions(
                 out.quit_req = true;
             }
             ControlActionKind::PrefsDelta(delta) => {
+                if let PrefsDelta::SetSpecies(id) = delta {
+                    if settings.species_id == id || paw_core::species::species_by_id(id).is_none() {
+                        continue;
+                    }
+                    // A shortcut captured before the switch must not play the next pet's voice.
+                    out.trigger_meow_seq = None;
+                }
                 apply_prefs_delta(settings, delta);
                 out.settings_dirty = true;
             }
@@ -772,12 +819,28 @@ impl TimelineStepper {
                 self.monotonic_watermark_ms
             };
 
+            // Integrate a free-moving cat using the sample at the end of this
+            // interval. Waiting for another tick adds one full frame of lag
+            // when move events and display refreshes share a timestamp. Keep
+            // drags, clicks, and catch-up steps in their original order.
+            let mut sampled_motion = false;
             while ev_ts - self.sim_clock_ms >= 1.0 {
                 let rem = ev_ts - self.sim_clock_ms;
                 let step_ms = rem.min(50.0);
                 self.sim_clock_ms += step_ms;
                 let step_now = self.sim_clock_ms.max(self.monotonic_watermark_ms);
                 self.monotonic_watermark_ms = step_now;
+                if active_input
+                    && rem <= 1000.0 / 30.0 + 0.001
+                    && self.drag_down_pt.is_none()
+                    && !ctrl.is_grabbing()
+                {
+                    if let PointerInputKind::Move { x, y } | PointerInputKind::MoveReleased { x, y } = ev.kind
+                    {
+                        ctrl.set_cursor_target(x, y, step_now);
+                        sampled_motion = true;
+                    }
+                }
                 latest_step_pose = Some(ctrl.step(step_ms / 1000.0, step_now, None));
                 sounds.extend(ctrl.drain_sound_events());
             }
@@ -787,6 +850,9 @@ impl TimelineStepper {
                 continue;
             }
 
+            if sampled_motion {
+                continue;
+            }
             let apply_ts = ev_ts.max(self.monotonic_watermark_ms);
             self.monotonic_watermark_ms = apply_ts;
             latest_step_pose = None;
@@ -904,6 +970,137 @@ mod tests {
     use paw_core::types::ClipId;
     use paw_platform::Win32MsgClockMapper;
 
+    #[test]
+    fn interleaved_switches_route_edits_to_the_pet_selected_at_capture_time() {
+        use paw_core::species::{BLACK_CAT_ID, ORANGE_CAT_ID};
+        let tray = |seq, action| StampedTrayAction { seq, ts_ms: seq as f64, action }.into();
+        let prefs = |seq, delta| StampedControlAction {
+            seq, ts_ms: seq as f64, kind: ControlActionKind::PrefsDelta(delta),
+        };
+        let mut settings = PetSettings::default();
+        let out = apply_sequenced_control_actions(&mut settings, vec![
+            prefs(8, PrefsDelta::SetSpecies(BLACK_CAT_ID)),
+            tray(6, TrayAction::ToggleSoundItem(SoundKind::Meow)),
+            tray(3, TrayAction::SetSpecies(ORANGE_CAT_ID)),
+            prefs(4, PrefsDelta::SetSize(1.3)),
+            tray(1, TrayAction::SetSize(0.75)),
+            tray(2, TrayAction::TriggerMeow),
+            prefs(5, PrefsDelta::SetSoundItemVolume(SoundKind::Purr, 0.23)),
+            tray(7, TrayAction::SetSoundItemVolume(SoundKind::Drag, 0.39)),
+        ]);
+        assert!(out.settings_dirty && out.trigger_meow_seq.is_none());
+        assert_eq!(settings.species_id, BLACK_CAT_ID);
+        assert_eq!(settings.size, 0.75);
+        assert!(settings.sound(SoundKind::Meow).enabled);
+        assert_eq!(settings.sound(SoundKind::Purr).volume, 1.);
+        assert_eq!(settings.sound(SoundKind::Drag).volume, 0.39);
+        settings.switch_species(ORANGE_CAT_ID);
+        assert_eq!(settings.size, 1.3);
+        assert!(!settings.sound(SoundKind::Meow).enabled);
+        assert_eq!(settings.sound(SoundKind::Purr).volume, 0.23);
+        assert_eq!(settings.sound(SoundKind::Drag).volume, 0.39);
+    }
+
+    #[test]
+    fn individual_tray_and_window_edits_replay_in_capture_order_under_mute() {
+        let tray = |seq, action| StampedTrayAction { seq, ts_ms: seq as f64, action }.into();
+        let prefs = |seq, delta| StampedControlAction {
+            seq, ts_ms: seq as f64, kind: ControlActionKind::PrefsDelta(delta),
+        };
+        let mut settings = PetSettings {
+            sound_enabled: false, interaction_sound_enabled: false, character_sound_enabled: false,
+            volume: 0.39, interaction_volume: 0.71, character_volume: 0.83,
+            ..PetSettings::default()
+        };
+        let mut expected = settings.clone();
+        for (index, kind) in SoundKind::ALL.into_iter().enumerate() {
+            let volume = index as f64 * 0.17;
+            let enabled = index % 2 == 1;
+            let result = apply_sequenced_control_actions(&mut settings, vec![
+                tray(4, TrayAction::ToggleSoundItem(kind)),
+                prefs(1, PrefsDelta::SetSoundItemEnabled(kind, !enabled)),
+                tray(3, TrayAction::SetSoundItemVolume(kind, volume)),
+                prefs(2, PrefsDelta::SetSoundItemVolume(kind, 0.97)),
+            ]);
+            expected.sound_mut(kind).enabled = enabled;
+            expected.sound_mut(kind).volume = volume;
+            assert!(result.settings_dirty);
+            assert_eq!(settings, expected);
+        }
+    }
+
+    #[test]
+    fn tray_and_preferences_mix_in_order_without_changing_mute_or_language_implicitly() {
+        use crate::prefs_shared::sound_group_titles;
+        let tray = |seq, action| StampedTrayAction { seq, ts_ms: seq as f64, action }.into();
+        let prefs = |seq, delta| StampedControlAction {
+            seq, ts_ms: seq as f64, kind: ControlActionKind::PrefsDelta(delta),
+        };
+        let mut settings = PetSettings {
+            sound_enabled: false,
+            interaction_sound_enabled: false,
+            volume: 0.39,
+            ..PetSettings::default()
+        };
+        let result = apply_sequenced_control_actions(&mut settings, vec![
+            tray(5, TrayAction::SetLanguage("zh")),
+            prefs(4, PrefsDelta::SetCharacterVolume(0.68)),
+            tray(3, TrayAction::SetCharacterVolume(0.5)),
+            tray(2, TrayAction::SetInteractionVolume(0.25)),
+            prefs(1, PrefsDelta::SetInteractionVolume(0.9)),
+        ]);
+        assert!(result.settings_dirty);
+        assert_eq!(settings.volume, 0.39);
+        assert_eq!((settings.interaction_volume, settings.character_volume), (0.25, 0.68));
+        assert!(!settings.sound_enabled && !settings.interaction_sound_enabled);
+        assert!(settings.character_sound_enabled);
+        assert_eq!(sound_group_titles(&settings), ["操作音效 25%", "黑猫声音 68%"]);
+        apply_sequenced_control_actions(&mut settings, vec![
+            tray(6, TrayAction::SetLanguage("en")),
+            prefs(7, PrefsDelta::SetLanguage("en".into())),
+            tray(8, TrayAction::SetVolume(0.5)),
+        ]);
+        assert_eq!(sound_group_titles(&settings), ["Interaction sounds 25%", "Cat sounds 68%"]);
+        assert!(!settings.interaction_sound_enabled && settings.character_sound_enabled);
+        apply_prefs_delta(&mut settings, PrefsDelta::SetLanguage("zh".into()));
+        apply_prefs_delta(&mut settings, PrefsDelta::ResetDefaults);
+        assert_eq!(settings.language, "zh");
+        assert_eq!((settings.interaction_volume, settings.character_volume), (1.0, 1.0));
+    }
+
+    #[test]
+    fn tray_and_preferences_share_independent_sound_switches() {
+        use ControlActionKind as Action;
+        let mut settings = PetSettings::default();
+        let replay = |settings: &mut PetSettings, items: Vec<(u64, Action)>| {
+            let actions = items.into_iter().map(|(seq, kind)| StampedControlAction {
+                seq, ts_ms: seq as f64, kind,
+            }).collect();
+            assert!(apply_sequenced_control_actions(settings, actions).settings_dirty);
+        };
+        replay(&mut settings, vec![
+            (3, Action::ToggleInteractionSound),
+            (1, Action::PrefsDelta(PrefsDelta::SetInteractionSoundEnabled(false))),
+            (2, Action::PrefsDelta(PrefsDelta::SetCharacterSoundEnabled(false))),
+            (4, Action::ToggleSound),
+        ]);
+        assert!(!settings.sound_enabled);
+        assert!(settings.interaction_sound_enabled);
+        assert!(!settings.character_sound_enabled);
+
+        replay(&mut settings, vec![(5, Action::SetVolume(0.25))]);
+        assert!(settings.sound_enabled && settings.interaction_sound_enabled);
+        assert!(!settings.character_sound_enabled);
+        replay(&mut settings, vec![
+            (6, Action::ToggleCharacterSound),
+            (7, Action::ToggleInteractionSound),
+        ]);
+        assert!(settings.character_sound_enabled && !settings.interaction_sound_enabled);
+        assert_eq!(settings.volume, 0.25);
+        replay(&mut settings, vec![(8, Action::PrefsDelta(PrefsDelta::ResetDefaults))]);
+        assert!(settings.interaction_sound_enabled && settings.character_sound_enabled);
+    }
+
     fn test_display(id: u32) -> DisplayKey {
         DisplayKey {
             monitor_id: id,
@@ -963,6 +1160,53 @@ mod tests {
     }
 
     #[test]
+    fn black_cat_tracks_samples_delivered_exactly_at_frame_boundaries() {
+        // OS events can arrive on the same timestamp as the render tick.
+        // Exercise the real queue, including a move and press on the final sample.
+        for (distance, expected) in [(240.0, 66.6), (600.0, 87.9), (1200.0, 87.9)] {
+            let mut ctrl = PetController::new(300.0, 400.0, 10);
+            let mut tl = TimelineStepper::new(1000.0);
+            ctrl.set_cursor_target(300.0, 400.0, 1000.0);
+            let dk = Some(test_display(1));
+            for i in 1..=18 {
+                let t = 1000.0 + i as f64 * 1000.0 / 60.0;
+                let x = 300.0 + distance * i as f64 / 18.0;
+                let pos = Some((x, 400.0));
+                let mut events = vec![mk_ev(
+                    t,
+                    i,
+                    dk,
+                    pos,
+                    PointerInputKind::MoveReleased { x, y: 400.0 },
+                )];
+                if i == 18 {
+                    events.push(mk_ev(
+                        t,
+                        19,
+                        dk,
+                        pos,
+                        PointerInputKind::MouseDown {
+                            button: 0,
+                            x,
+                            y: 400.0,
+                        },
+                    ));
+                }
+                tl.step_chronological(&mut ctrl, events, t, true);
+            }
+            let gap = 300.0 + distance - ctrl.x;
+            assert!((gap - expected).abs() < 1., "sweep {distance}, actual lag {gap}");
+            assert_eq!(ctrl.get_active_clip(), ClipId::LeftPaw);
+            assert!(ctrl.click_ripples.is_empty());
+            tl.step_chronological(&mut ctrl, Vec::new(), 1467., true);
+            assert!(ctrl.click_ripples.is_empty());
+            tl.step_chronological(&mut ctrl, Vec::new(), 1468.5, true);
+            assert_eq!(ctrl.click_ripples.len(), 1);
+            assert!((ctrl.x + 48.5 - 300.0 - distance).abs() < 1.);
+        }
+    }
+
+    #[test]
     fn delayed_first_input_preserves_ripple_without_clock_regression() {
         let base_ms = 500_000.0;
         let mut ctrl = PetController::new(400.0, 300.0, 7);
@@ -984,10 +1228,25 @@ mod tests {
                 y: 310.0,
             },
         )];
-        let _ = tl.step_chronological(&mut ctrl, evs, frame_ts, true);
+        let (_, sounds) = tl.step_chronological(&mut ctrl, evs, frame_ts, true);
+        assert_eq!(ctrl.get_active_clip(), ClipId::LeftPaw);
+        assert!(ctrl.click_ripples.is_empty());
+        assert!(!sounds.iter().any(|s| matches!(s, SoundEvent::PawTap { .. })));
 
+        // Even after 2.5 s idle the paw should strike 168 ms after this click, on the
+        // first simulation step crossing contact, without replaying the idle interval.
+        let _ = tl.step_chronological(&mut ctrl, Vec::new(), click_ts + 167.5, true);
+        assert!(ctrl.click_ripples.is_empty());
+        let (_, sounds) = tl.step_chronological(&mut ctrl, Vec::new(), click_ts + 168.5, true);
         assert_eq!(ctrl.click_ripples.len(), 1);
-        assert!((ctrl.click_ripples[0].started_at - click_ts).abs() < 1.0);
+        assert!((ctrl.click_ripples[0].started_at - (click_ts + 168.0)).abs() < 1.0);
+        assert_eq!(
+            sounds
+                .iter()
+                .filter(|s| matches!(s, SoundEvent::PawTap { .. }))
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1003,9 +1262,15 @@ mod tests {
             mk_ev(base_ms + 11.0, 3, dk, Some((425.0, 306.0)), PointerInputKind::Move { x: 425.0, y: 306.0 }),
             mk_ev(base_ms + 14.0, 4, dk, Some((460.0, 320.0)), PointerInputKind::Move { x: 460.0, y: 320.0 }),
         ];
-        let _ = tl.step_chronological(&mut ctrl, evs, base_ms + 16.0, true);
+        let (_, mut sounds) = tl.step_chronological(&mut ctrl, evs, base_ms + 16.0, true);
         assert!(ctrl.is_grabbing());
-        assert!(!ctrl.click_ripples.is_empty());
+        // A drag takes over before the paw lands, so no deferred tap should fire.
+        sounds.extend(
+            tl.step_chronological(&mut ctrl, Vec::new(), base_ms + 220.0, true)
+                .1,
+        );
+        assert!(ctrl.click_ripples.is_empty());
+        assert!(!sounds.iter().any(|s| matches!(s, SoundEvent::PawTap { .. })));
     }
 
     #[test]
@@ -1021,8 +1286,12 @@ mod tests {
             PointerInputKind::MouseDown { button: 0, x: 435.0, y: 310.0 },
         )];
         let _ = tl.step_chronological(&mut ctrl, evs, base_ms + 83.333, true);
-        assert_eq!(ctrl.click_ripples.len(), 1);
+        assert_eq!(ctrl.get_active_clip(), ClipId::LeftPaw);
+        assert!(ctrl.click_ripples.is_empty());
         assert!((tl.sim_clock_ms() - (base_ms + 83.333)).abs() < 1e-4);
+        let _ = tl.step_chronological(&mut ctrl, Vec::new(), base_ms + 234.0, true);
+        assert_eq!(ctrl.click_ripples.len(), 1);
+        assert!((ctrl.click_ripples[0].started_at - (base_ms + 233.0)).abs() <= 1.0);
     }
 
     #[test]
@@ -1471,6 +1740,9 @@ mod tests {
                 sounds.extend(stl.reconcile_physical_left_button(false, &mut sctrl));
                 assert!(!stl.is_drag_armed(), "P1-R10-01: MoveReleased must disarm drag_down_pt!");
                 assert!(!sctrl.is_grabbing(), "P1-R10-01: Same-drain MoveReleased must NEVER start a phantom grab!");
+                assert_eq!(sctrl.get_active_clip(), ClipId::LeftPaw);
+                assert!(sctrl.click_ripples.is_empty());
+                sounds.extend(stl.step_chronological(&mut sctrl, Vec::new(), 20_171.0, true).1);
                 assert!(
                     !sounds.iter().any(|s| matches!(s, SoundEvent::YarnRub | SoundEvent::YarnDrop)),
                     "P1-R10-01: Must emit ZERO YarnRub/YarnDrop on swallowed MouseUp (got {sounds:?})"

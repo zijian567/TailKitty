@@ -2,13 +2,22 @@
 //! live pet preview & swatch tile rasterization (shared cleanly across macOS AppKit & Windows Win32).
 
 use paw_core::clips::{evaluate_clip_pose, ClipEvalDynamics};
-use paw_core::species::{resolve_species_str, SpeciesProfile};
-use paw_core::types::{ClipId, Direction8, PetSettings, SpeciesId};
+use paw_core::controller::{SoundEvent, SoundGroup};
+pub use paw_core::controller::SoundKind as SoundSample;
+use paw_core::species::{CoatPattern, COW_CAT_ID, ORANGE_CAT_ID, RENDER_SCALE};
+#[cfg(test)]
+use paw_core::species::BLACK_CAT;
+use paw_core::types::{ClipId, Direction8, PetSettings};
 use paw_render::sticker::{RenderPetOptions, StickerRenderer};
 use paw_render::CpuFrameBuffer;
+use std::time::{Duration, Instant};
 
-pub const PREFS_WIDTH_LOGICAL: f64 = 440.0;
-pub const PREFS_HEIGHT_LOGICAL: f64 = 540.0;
+pub fn preferences_title(zh: bool) -> &'static str {
+    if zh { "TailKitty 偏好设置" } else { "TailKitty Preferences" }
+}
+
+pub const PREFS_WIDTH_LOGICAL: f64 = 480.0;
+pub const PREFS_HEIGHT_LOGICAL: f64 = 666.0;
 pub const PREVIEW_SIZE_LOGICAL: u32 = 136;
 #[allow(dead_code)]
 pub const SWATCH_SIZE_LOGICAL: u32 = 28;
@@ -60,11 +69,12 @@ pub fn compute_workarea_window_fit(
     let avail_client_w = (safe_wa_w - safe_chrome_w).max(240.0);
     let avail_client_h = (safe_wa_h - safe_chrome_h).max(240.0);
 
-    let max_fit_h = (avail_client_h / (PREFS_HEIGHT_LOGICAL * dpi)).clamp(0.25, 2.0);
-    let max_fit_w = (avail_client_w / (PREFS_WIDTH_LOGICAL * dpi)).clamp(0.25, 1.35);
+    let max_fit_h = (avail_client_h / (PREFS_HEIGHT_LOGICAL * dpi)).min(2.0);
+    let max_fit_w = (avail_client_w / (PREFS_WIDTH_LOGICAL * dpi)).min(1.35);
     let req = requested_text_scale.clamp(1.0, 2.0);
     let text_scale = req.min(max_fit_h);
-    let horiz_scale = text_scale.min(1.35).min(max_fit_w);
+    // Short screens can still use the available width for the two sound columns.
+    let horiz_scale = req.min(1.35).min(max_fit_w);
 
     let client_w = (PREFS_WIDTH_LOGICAL * dpi * horiz_scale)
         .round()
@@ -97,99 +107,159 @@ pub struct CoatSwatchPreset {
     pub name_en: &'static str,
     pub name_zh: &'static str,
     pub primary: Option<&'static str>,
-    pub secondary: Option<&'static str>,
     pub eye: Option<&'static str>,
     pub preview_primary_rgb: [u8; 3],
-    pub preview_secondary_rgb: [u8; 3],
     pub preview_eye_rgb: [u8; 3],
 }
 
-pub const COAT_SWATCHES: [CoatSwatchPreset; 6] = [
+impl CoatSwatchPreset {
+    pub fn matches(&self, settings: &PetSettings) -> bool {
+        settings.custom_primary_color.as_deref() == self.primary
+            && settings.custom_eye_color.as_deref() == self.eye
+    }
+}
+
+pub const COAT_SWATCHES: [CoatSwatchPreset; 5] = [
     CoatSwatchPreset {
-        name_en: "Species Default Coat",
-        name_zh: "物种默认毛色",
+        name_en: "Black Cat Default",
+        name_zh: "黑猫默认配色",
         primary: None,
-        secondary: None,
         eye: None,
-        preview_primary_rgb: [0x22, 0x22, 0x26],
-        preview_secondary_rgb: [0xE6, 0x91, 0x38],
-        preview_eye_rgb: [0xF5, 0xC5, 0x42],
+        preview_primary_rgb: [0x05, 0x05, 0x05],
+        preview_eye_rgb: [0xEA, 0xB7, 0x3C],
     },
     CoatSwatchPreset {
         name_en: "Midnight Obsidian",
         name_zh: "暗夜黑曜",
         primary: Some("#17171B"),
-        secondary: Some("#2D2D35"),
         eye: Some("#F6C445"),
         preview_primary_rgb: [0x17, 0x17, 0x1B],
-        preview_secondary_rgb: [0x2D, 0x2D, 0x35],
         preview_eye_rgb: [0xF6, 0xC4, 0x45],
-    },
-    CoatSwatchPreset {
-        name_en: "Warm Ginger",
-        name_zh: "暖阳橘猫",
-        primary: Some("#E38231"),
-        secondary: Some("#A44A16"),
-        eye: Some("#261B12"),
-        preview_primary_rgb: [0xE3, 0x82, 0x31],
-        preview_secondary_rgb: [0xA4, 0x4A, 0x16],
-        preview_eye_rgb: [0x26, 0x1B, 0x12],
     },
     CoatSwatchPreset {
         name_en: "Cream Milk",
         name_zh: "奶油雪团",
         primary: Some("#F2E6D8"),
-        secondary: Some("#CBB7A1"),
         eye: Some("#3B78A6"),
         preview_primary_rgb: [0xF2, 0xE6, 0xD8],
-        preview_secondary_rgb: [0xCB, 0xB7, 0xA1],
         preview_eye_rgb: [0x3B, 0x78, 0xA6],
     },
     CoatSwatchPreset {
         name_en: "Smoky Blue",
-        name_zh: "蓝猫雾灰",
+        name_zh: "雾灰蓝",
         primary: Some("#667385"),
-        secondary: Some("#444E5C"),
         eye: Some("#E9B949"),
         preview_primary_rgb: [0x66, 0x73, 0x85],
-        preview_secondary_rgb: [0x44, 0x4E, 0x5C],
         preview_eye_rgb: [0xE9, 0xB9, 0x49],
     },
     CoatSwatchPreset {
         name_en: "Sakura Mochi",
         name_zh: "樱花团子",
         primary: Some("#E9A8B8"),
-        secondary: Some("#C5758B"),
         eye: Some("#2F2430"),
         preview_primary_rgb: [0xE9, 0xA8, 0xB8],
-        preview_secondary_rgb: [0xC5, 0x75, 0x8B],
         preview_eye_rgb: [0x2F, 0x24, 0x30],
     },
 ];
 
-pub const SPECIES_UI_LIST: [(SpeciesId, &str, &str); 7] = [
-    (SpeciesId::BlackCat, "Black Cat", "黑猫 Black cat"),
-    (SpeciesId::OrangeTabby, "Orange Striped Cat", "橘虎斑 Orange striped cat"),
-    (SpeciesId::BrownDog, "Brown Dog", "棕小狗 Brown dog"),
-    (SpeciesId::PugDog, "Pug", "巴哥犬 Pug"),
-    (SpeciesId::Dachshund, "Dachshund", "腊肠犬 Dachshund"),
-    (SpeciesId::GoldenHamster, "Golden Hamster", "金丝熊 Golden hamster"),
-    (SpeciesId::GreyRabbit, "Grey Rabbit", "灰灰兔 Grey rabbit"),
+const ORANGE_SWATCHES: [CoatSwatchPreset; 5] = [
+    CoatSwatchPreset {
+        name_en: "Orange Cat Default",
+        name_zh: "橘猫默认配色",
+        primary: None,
+        eye: None,
+        preview_primary_rgb: [0xF3, 0x97, 0x39],
+        preview_eye_rgb: [0x23, 0x66, 0x53],
+    },
+    CoatSwatchPreset {
+        name_en: "Honey",
+        name_zh: "蜂蜜金",
+        primary: Some("#F7BA56"),
+        eye: Some("#385C75"),
+        preview_primary_rgb: [0xF7, 0xBA, 0x56],
+        preview_eye_rgb: [0x38, 0x5C, 0x75],
+    },
+    CoatSwatchPreset {
+        name_en: "Apricot",
+        name_zh: "杏仁奶",
+        primary: Some("#FFDBAD"),
+        eye: Some("#327882"),
+        preview_primary_rgb: [0xFF, 0xDB, 0xAD],
+        preview_eye_rgb: [0x32, 0x78, 0x82],
+    },
+    CoatSwatchPreset {
+        name_en: "Cinnamon",
+        name_zh: "肉桂棕",
+        primary: Some("#C77241"),
+        eye: Some("#F9D17C"),
+        preview_primary_rgb: [0xC7, 0x72, 0x41],
+        preview_eye_rgb: [0xF9, 0xD1, 0x7C],
+    },
+    CoatSwatchPreset {
+        name_en: "Peach",
+        name_zh: "蜜桃橘",
+        primary: Some("#FAAF89"),
+        eye: Some("#684638"),
+        preview_primary_rgb: [0xFA, 0xAF, 0x89],
+        preview_eye_rgb: [0x68, 0x46, 0x38],
+    },
 ];
 
-pub fn species_index_for(species_id: &str) -> usize {
-    let sp = SpeciesId::from_str(species_id).unwrap_or(SpeciesId::BlackCat);
-    SPECIES_UI_LIST
-        .iter()
-        .position(|(id, _, _)| *id == sp)
-        .unwrap_or(0)
+const COW_SWATCHES: [CoatSwatchPreset; 5] = [
+    CoatSwatchPreset {
+        name_en: "Cow Cat Default",
+        name_zh: "奶牛猫默认配色",
+        primary: None,
+        eye: None,
+        preview_primary_rgb: [0x19, 0x19, 0x1F],
+        preview_eye_rgb: [0xDC, 0xA0, 0x33],
+    },
+    CoatSwatchPreset {
+        name_en: "Ink",
+        name_zh: "墨黑",
+        primary: Some("#0F1217"),
+        eye: Some("#8CC792"),
+        preview_primary_rgb: [0x0F, 0x12, 0x17],
+        preview_eye_rgb: [0x8C, 0xC7, 0x92],
+    },
+    CoatSwatchPreset {
+        name_en: "Slate",
+        name_zh: "岩灰",
+        primary: Some("#404653"),
+        eye: Some("#8ABFDE"),
+        preview_primary_rgb: [0x40, 0x46, 0x53],
+        preview_eye_rgb: [0x8A, 0xBF, 0xDE],
+    },
+    CoatSwatchPreset {
+        name_en: "Cocoa",
+        name_zh: "可可",
+        primary: Some("#553B36"),
+        eye: Some("#DDB872"),
+        preview_primary_rgb: [0x55, 0x3B, 0x36],
+        preview_eye_rgb: [0xDD, 0xB8, 0x72],
+    },
+    CoatSwatchPreset {
+        name_en: "Blueberry",
+        name_zh: "蓝莓",
+        primary: Some("#363455"),
+        eye: Some("#CBACE7"),
+        preview_primary_rgb: [0x36, 0x34, 0x55],
+        preview_eye_rgb: [0xCB, 0xAC, 0xE7],
+    },
+];
+
+pub fn coat_swatches(settings: &PetSettings) -> &'static [CoatSwatchPreset; COAT_SWATCHES.len()] {
+    match settings.species().coat {
+        CoatPattern::Tabby => &ORANGE_SWATCHES,
+        CoatPattern::Piebald => &COW_SWATCHES,
+        CoatPattern::Solid => &COAT_SWATCHES,
+    }
 }
 
 /// Applies a coat/eye swatch preset while preserving all other fields (including hidden `show_bones`!).
 pub fn apply_swatch_preset(settings: &mut PetSettings, preset_idx: usize) {
-    let p = COAT_SWATCHES[preset_idx.min(COAT_SWATCHES.len() - 1)];
+    let p = coat_swatches(settings)[preset_idx.min(COAT_SWATCHES.len() - 1)];
     settings.custom_primary_color = p.primary.map(|s| s.to_string());
-    settings.custom_secondary_color = p.secondary.map(|s| s.to_string());
     settings.custom_eye_color = p.eye.map(|s| s.to_string());
     settings.sanitize();
 }
@@ -197,18 +267,20 @@ pub fn apply_swatch_preset(settings: &mut PetSettings, preset_idx: usize) {
 /// Resets visible preferences to defaults while faithfully preserving BOTH v1 compatibility flags
 /// (`show_bones` and `show_pointer_dot`) and current UI `language` (RFC F4 / P1-05!).
 pub fn reset_defaults_preserving_hidden(settings: &mut PetSettings) {
-    let keep_bones = settings.show_bones;
-    let keep_dot = settings.show_pointer_dot;
-    let keep_lang = settings.language.clone();
-    *settings = PetSettings::default();
-    settings.show_bones = keep_bones;
-    settings.show_pointer_dot = keep_dot;
-    settings.language = keep_lang;
+    // Reset the visible shared controls and current pet only. Hidden profiles
+    // are never overwritten by a reset while looking at a different cat.
+    *settings = PetSettings {
+        species_id: std::mem::take(&mut settings.species_id),
+        species_settings: std::mem::take(&mut settings.species_settings),
+        show_bones: settings.show_bones,
+        show_pointer_dot: settings.show_pointer_dot,
+        language: std::mem::take(&mut settings.language),
+        ..PetSettings::default()
+    };
     settings.sanitize();
 }
 
-/// Renders the live 3D SDF pet sticker preview into `buf` using the user's selected species,
-/// custom coat/secondary/eye colors, and gentle idle breathing phase (zero external images).
+/// Renders the selected pet with the selected coat and eye colors.
 pub fn render_prefs_pet_preview(
     renderer: &mut StickerRenderer,
     buf: &mut CpuFrameBuffer,
@@ -242,29 +314,36 @@ pub fn render_prefs_pet_preview(
         }
     }
 
-    let species: &SpeciesProfile = resolve_species_str(&settings.species_id);
+    let species = settings.species();
     let pose = evaluate_clip_pose(ClipId::Idle, phase % 1.0, species, &ClipEvalDynamics::default());
     let lw = buf.logical_width() as f64;
     let lh = buf.logical_height() as f64;
-    let preview_scale = (0.82 + (settings.size - 1.0) * 0.16).clamp(0.68, 1.12);
+    // Keep the feet on a fixed baseline while the head and tail move. The preview
+    // compresses the size range to fit the whole pet in its 136-point square.
+    let preview_scale = RENDER_SCALE * (0.68 + (settings.size - 1.0) * 0.10);
+    let baseline = lh * 0.5 + 17.0 * preview_scale;
+    // Turn the piebald slightly toward the viewer so the blaze and both eyes are visible.
+    let angle = if species.coat == CoatPattern::Piebald {
+        Direction8::Down.angle_rad() + std::f64::consts::FRAC_PI_8
+    } else {
+        Direction8::DownLeft.angle_rad()
+    };
     let mut opts = RenderPetOptions::new(
         &pose,
-        Direction8::DownRight.angle_rad(),
+        angle,
         species,
         lw * 0.5,
-        lh * 0.62,
+        baseline,
         preview_scale,
     );
     opts.custom_primary_color = settings.custom_primary_color.as_deref();
-    opts.custom_secondary_color = settings.custom_secondary_color.as_deref();
     opts.custom_eye_color = settings.custom_eye_color.as_deref();
     opts.show_bones = false; // RFC F4: showBones not exposed in v2 UI
     opts.show_ground_shadow = true;
     let _ = renderer.render(buf, &opts);
 }
 
-/// Renders a crisp 3-tone circular swatch badge (`primary` coat, `secondary` accent wedge, `eye` dot)
-/// via `tiny-skia` CPU pixels for accessible native U2 swatch buttons.
+/// Draws the coat color and eye accent for the accessible native swatch buttons.
 #[allow(dead_code)]
 pub fn render_swatch_tile(buf: &mut CpuFrameBuffer, preset: CoatSwatchPreset, selected: bool) {
     buf.clear_transparent();
@@ -292,12 +371,9 @@ pub fn render_swatch_tile(buf: &mut CpuFrameBuffer, preset: CoatSwatchPreset, se
                     [0x9A, 0x9A, 0xA2]
                 }
             } else {
-                // Eye accent dot at upper-right; secondary band at lower-right; primary coat elsewhere
                 let eye_d = (dx - inner_r * 0.28).hypot(dy + inner_r * 0.22);
                 if eye_d < inner_r * 0.24 {
                     preset.preview_eye_rgb
-                } else if dx + dy > inner_r * 0.25 {
-                    preset.preview_secondary_rgb
                 } else {
                     preset.preview_primary_rgb
                 }
@@ -311,15 +387,47 @@ pub fn render_swatch_tile(buf: &mut CpuFrameBuffer, preset: CoatSwatchPreset, se
     }
 }
 
+/// Use the same fixed labels and percentage rounding in both native windows.
+pub fn character_sound_label(settings: &PetSettings, menu: bool) -> &'static str {
+    match (settings.species().id, settings.language.as_str(), menu) {
+        (COW_CAT_ID, "zh", _) => "奶牛猫声音",
+        (COW_CAT_ID, _, true) => "Cow Cat Sounds",
+        (COW_CAT_ID, _, false) => "Cow Cat sounds",
+        (ORANGE_CAT_ID, "zh", _) => "橘猫声音",
+        (ORANGE_CAT_ID, _, true) => "Orange Cat Sounds",
+        (ORANGE_CAT_ID, _, false) => "Orange Cat sounds",
+        (_, "zh", _) => "黑猫声音",
+        (_, _, true) => "Cat Sounds",
+        _ => "Cat sounds",
+    }
+}
+
+pub fn sound_group_titles(settings: &PetSettings) -> [String; 2] {
+    let zh = settings.language == "zh";
+    let interaction = if zh { "操作音效" } else { "Interaction sounds" };
+    let character = character_sound_label(settings, false);
+    let percent = |value: f64| (value * 100.0).round() as u32;
+    [
+        format!("{interaction} {}%", percent(settings.interaction_volume)),
+        format!("{character} {}%", percent(settings.character_volume)),
+    ]
+}
+
 /// Field-specific U2 Preferences patch (`P1-R8-02`): ensures an unrelated control change (e.g.,
 /// dragging the volume slider) NEVER overwrites `paused` set by an earlier same-pump Hotkey/Tray
 /// action! Full reset is represented explicitly by `PrefsDelta::ResetDefaults`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PrefsDelta {
-    SetSpecies(String),
+    SetSpecies(&'static str),
     SetSize(f64),
     SetSoundEnabled(bool),
+    SetInteractionSoundEnabled(bool),
+    SetCharacterSoundEnabled(bool),
     SetVolume(f64),
+    SetInteractionVolume(f64),
+    SetCharacterVolume(f64),
+    SetSoundItemEnabled(SoundSample, bool),
+    SetSoundItemVolume(SoundSample, f64),
     SetPaused(bool),
     SetFollowSpeed(f64),
     SetFollowDistance(f64),
@@ -332,15 +440,16 @@ pub enum PrefsDelta {
 
 pub fn apply_prefs_delta(settings: &mut PetSettings, delta: PrefsDelta) {
     match delta {
-        PrefsDelta::SetSpecies(sp) => {
-            settings.species_id = sp;
-            settings.custom_primary_color = None;
-            settings.custom_secondary_color = None;
-            settings.custom_eye_color = None;
-        }
+        PrefsDelta::SetSpecies(id) => settings.switch_species(id),
         PrefsDelta::SetSize(v) => settings.size = v,
         PrefsDelta::SetSoundEnabled(v) => settings.sound_enabled = v,
+        PrefsDelta::SetInteractionSoundEnabled(v) => settings.interaction_sound_enabled = v,
+        PrefsDelta::SetCharacterSoundEnabled(v) => settings.character_sound_enabled = v,
         PrefsDelta::SetVolume(v) => settings.volume = v,
+        PrefsDelta::SetInteractionVolume(v) => settings.interaction_volume = v,
+        PrefsDelta::SetCharacterVolume(v) => settings.character_volume = v,
+        PrefsDelta::SetSoundItemEnabled(item, enabled) => settings.sound_mut(item).enabled = enabled,
+        PrefsDelta::SetSoundItemVolume(item, level) => settings.sound_mut(item).volume = level,
         PrefsDelta::SetPaused(v) => settings.paused = v,
         PrefsDelta::SetFollowSpeed(v) => settings.follow_speed = v,
         PrefsDelta::SetFollowDistance(v) => settings.follow_distance = v,
@@ -353,10 +462,139 @@ pub fn apply_prefs_delta(settings: &mut PetSettings, delta: PrefsDelta) {
     settings.sanitize();
 }
 
+/// Shared presentation of the six live sounds in the two native windows.
+pub trait SoundLabel {
+    fn label(self, zh: bool) -> &'static str;
+    fn repeat_after(self) -> Duration;
+}
+
+impl SoundLabel for SoundSample {
+    fn label(self, zh: bool) -> &'static str {
+        let (chinese, english) = match self {
+            Self::Click => ("点击", "Click"),
+            Self::Scroll => ("滚轮", "Scroll"),
+            Self::Drag => ("拖拽", "Drag"),
+            Self::Meow => ("猫叫", "Meow"),
+            Self::Purr => ("呼噜", "Purr"),
+            Self::Dizzy => ("转晕", "Dizzy"),
+        };
+        if zh { chinese } else { english }
+    }
+
+    // Let the whole envelope finish before repeating it during a drag.
+    fn repeat_after(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::Click => 155,
+            Self::Scroll => 350,
+            Self::Drag => 220,
+            Self::Meow => 500,
+            Self::Purr => 1_400,
+            Self::Dizzy => 650,
+        })
+    }
+}
+
+type PreviewSink = Box<dyn FnMut(&PetSettings, Option<SoundEvent>)>;
+
+/// Only explicit preferences actions send previews. Remember the chosen sound
+/// per group for this window, separately from the user's persisted switches.
+#[derive(Default)]
+pub struct SoundPreview {
+    sink: Option<PreviewSink>,
+    choices: [Option<SoundSample>; 2],
+    selected: Option<SoundSample>,
+    last_started: Option<Instant>,
+    last_species: Option<&'static str>,
+}
+
+impl SoundPreview {
+    pub fn new(sink: impl FnMut(&PetSettings, Option<SoundEvent>) + 'static) -> Self {
+        Self { sink: Some(Box::new(sink)), ..Self::default() }
+    }
+
+    // A status menu can stay open after a checkbox action. Immediately stop
+    // any active sound which just became muted, without starting a sample.
+    pub fn update_switches(&mut self, settings: &PetSettings) {
+        if let Some(sink) = &mut self.sink {
+            sink(settings, None);
+        }
+    }
+
+    pub fn can_preview(settings: &PetSettings, sample: SoundSample) -> bool {
+        !settings.paused && settings.volume > 0.0 && settings.sound_volume(sample) > 0.0
+    }
+
+    pub fn press(&mut self, settings: &PetSettings, sample: SoundSample) {
+        if Self::can_preview(settings, sample) {
+            self.last_started = None;
+            self.play_sample(settings, sample, Instant::now());
+        }
+    }
+
+    /// An item slider must never substitute a sibling, even when dragged to zero.
+    pub fn play_item(&mut self, settings: &PetSettings, sample: SoundSample) {
+        self.play_sample(settings, sample, Instant::now());
+    }
+
+    pub fn play(&mut self, settings: &PetSettings, group: Option<SoundGroup>) {
+        self.play_at(settings, group, Instant::now());
+    }
+
+    fn play_at(&mut self, settings: &PetSettings, group: Option<SoundGroup>, now: Instant) {
+        let choose = |group: SoundGroup| {
+            let samples = SoundSample::ALL.into_iter().filter(|s| s.group() == group);
+            self.choices[group as usize]
+                .filter(|s| settings.sound_volume(*s) > 0.0)
+                .or_else(|| samples.clone().find(|s| settings.sound_is_enabled(*s)))
+                .or_else(|| samples.clone().find(|s| settings.sound_volume(*s) > 0.0))
+        };
+        // Keep the chosen preview even if the corresponding live sound is muted.
+        // On first use, the master prefers a normally audible group.
+        let sample = if let Some(group) = group {
+            choose(group)
+        } else {
+            let groups = [SoundGroup::Character, SoundGroup::Interaction];
+            self.selected
+                .filter(|s| settings.sound_volume(*s) > 0.0)
+                .or_else(|| groups.into_iter().filter_map(choose).find(|s| settings.sound_is_enabled(*s)))
+                .or_else(|| groups.into_iter().find_map(choose))
+        };
+        if let Some(sample) = sample {
+            self.play_sample(settings, sample, now);
+        } else {
+            self.last_started = None;
+            if let Some(sink) = &mut self.sink {
+                sink(settings, None);
+            }
+        }
+    }
+
+    fn play_sample(&mut self, settings: &PetSettings, sample: SoundSample, now: Instant) {
+        let Some(sink) = &mut self.sink else { return };
+        let event = if !Self::can_preview(settings, sample) {
+            self.last_started = None;
+            None
+        } else if self.selected == Some(sample)
+            && (sample.group() == SoundGroup::Interaction || self.last_species == Some(settings.species().id))
+            && self.last_started.is_some_and(|at| {
+            now.saturating_duration_since(at) < sample.repeat_after()
+        }) {
+            None
+        } else {
+            self.selected = Some(sample);
+            self.choices[sample.group() as usize] = Some(sample);
+            self.last_started = Some(now);
+            self.last_species = Some(settings.species().id);
+            Some(sample.event_for(settings.species()))
+        };
+        // Publish every gain change, even during the gap between repeated samples.
+        sink(settings, event);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum PrefsEvent {
     Delta(PrefsDelta),
-    TestMeow,
     Closed,
 }
 
@@ -384,6 +622,263 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_item_previews_under_three_muted_switches_and_never_changes_a_sibling() {
+        let mut s = PetSettings {
+            sound_enabled: false,
+            character_sound_enabled: false,
+            interaction_sound_enabled: false,
+            ..PetSettings::default()
+        };
+        let last = std::rc::Rc::new(std::cell::Cell::new(None));
+        let out = last.clone();
+        let mut preview = SoundPreview::new(move |settings, event| {
+            if let Some(ev) = event {
+                assert!(!settings.sound_is_enabled(ev.kind()));
+            }
+            out.set(event);
+        });
+        for kind in SoundSample::ALL {
+            let before = s.clone();
+            apply_prefs_delta(&mut s, PrefsDelta::SetSoundItemEnabled(kind, false));
+            apply_prefs_delta(&mut s, PrefsDelta::SetSoundItemVolume(kind, 0.37));
+            preview.play_item(&s, kind);
+            assert_eq!(last.take(), Some(kind.event()));
+            preview.press(&s, kind);
+            assert_eq!(last.take(), Some(kind.event()));
+            preview.play_at(&s, Some(kind.group()), Instant::now() + Duration::from_secs(2));
+            assert_eq!(last.take(), Some(kind.event()));
+            apply_prefs_delta(&mut s, PrefsDelta::SetSoundItemVolume(kind, 0.));
+            preview.play_item(&s, kind);
+            assert_eq!(last.take(), None);
+            assert!(!SoundPreview::can_preview(&s, kind));
+            *s.sound_mut(kind) = *before.sound(kind);
+            assert_eq!(s, before);
+        }
+    }
+
+    #[test]
+    fn zero_item_does_not_silence_group_and_master_previews_of_other_items() {
+        let mut settings = PetSettings::default();
+        let last = std::rc::Rc::new(std::cell::Cell::new(None));
+        let out = last.clone();
+        let mut preview = SoundPreview::new(move |_, event| out.set(event));
+        preview.press(&settings, SoundSample::Click);
+        settings.sound_mut(SoundSample::Click).volume = 0.;
+        preview.play_item(&settings, SoundSample::Click);
+        assert_eq!(last.take(), None);
+        preview.play(&settings, Some(SoundGroup::Interaction));
+        assert_eq!(last.take(), Some(SoundEvent::Roll));
+        preview.play_at(&settings, None, Instant::now() + Duration::from_secs(1));
+        assert_eq!(last.take(), Some(SoundEvent::Roll));
+    }
+
+    #[test]
+    fn continuous_drag_updates_gain_on_every_step_without_stacking_samples() {
+        for (group, expected) in [(SoundGroup::Interaction, 7), (SoundGroup::Character, 2)] {
+            let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let saved = log.clone();
+            let mut preview = SoundPreview::new(move |s, event| {
+                saved.borrow_mut().push((s.sound_group_volume(group), event));
+            });
+            let mut settings = PetSettings::default();
+            let start = Instant::now();
+            for i in 0..=100 {
+                let level = 1.0 - i as f64 / 100.0;
+                match group {
+                    SoundGroup::Interaction => settings.interaction_volume = level,
+                    SoundGroup::Character => settings.character_volume = level,
+                }
+                preview.play_at(&settings, Some(group), start + Duration::from_millis(i * 10));
+            }
+            let calls = log.borrow();
+            assert_eq!(calls.len(), 101);
+            assert_eq!(calls.last(), Some(&(0., None)));
+            let sounds: Vec<_> = calls.iter().filter_map(|x| x.1).collect();
+            assert_eq!(sounds.len(), expected);
+            assert!(sounds.iter().all(|event| event.group() == group));
+        }
+    }
+
+    #[test]
+    fn six_samples_do_not_change_any_mute_combination() {
+        use paw_core::rig3d::PawSide;
+        use SoundEvent::*;
+        let expected = [
+            PawTap { side: PawSide::Left },
+            Roll,
+            YarnRub,
+            Vocal { pitch_factor: BLACK_CAT.vocal_pitch_factor, quiet: false },
+            Purr { duration_sec: 1.3 },
+            Dizzy,
+        ];
+        for bits in 0..8 {
+            let settings = PetSettings {
+                sound_enabled: bits & 1 != 0,
+                interaction_sound_enabled: bits & 2 != 0,
+                character_sound_enabled: bits & 4 != 0,
+                volume: 0.39,
+                interaction_volume: 0.64,
+                character_volume: 0.33,
+                ..PetSettings::default()
+            };
+            let original = settings.clone();
+            let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let saved = log.clone();
+            let mut preview = SoundPreview::new(move |s, event| {
+                assert_eq!(*s, original);
+                saved.borrow_mut().push(event.unwrap());
+            });
+            for sample in SoundSample::ALL {
+                preview.press(&settings, sample);
+            }
+            assert_eq!(*log.borrow(), expected);
+            preview.press(&settings, SoundSample::Dizzy);
+            assert_eq!(log.borrow().len(), 7);
+        }
+    }
+
+    #[test]
+    fn master_keeps_the_chosen_sample_across_zero_even_with_all_switches_off() {
+        let mut settings = PetSettings {
+            sound_enabled: false,
+            character_sound_enabled: false,
+            interaction_sound_enabled: false,
+            ..PetSettings::default()
+        };
+        let last = std::rc::Rc::new(std::cell::Cell::new(None));
+        let out = last.clone();
+        let mut preview = SoundPreview::new(move |_, event| out.set(event));
+        preview.press(&settings, SoundSample::Drag);
+        assert_eq!(last.take(), Some(SoundEvent::YarnRub));
+        settings.volume = 0.;
+        preview.play(&settings, None);
+        assert_eq!(last.take(), None);
+        settings.volume = 0.01;
+        preview.play(&settings, None);
+        assert_eq!(last.take(), Some(SoundEvent::YarnRub));
+    }
+
+    #[test]
+    fn sliders_follow_each_groups_sample_and_zero_and_pause_remain_silent() {
+        use SoundGroup::{Character, Interaction};
+        let last = std::rc::Rc::new(std::cell::Cell::new(None));
+        let out = last.clone();
+        let mut preview = SoundPreview::new(move |_, event| out.set(event));
+        let settings = PetSettings {
+            sound_enabled: false,
+            character_sound_enabled: false,
+            interaction_sound_enabled: false,
+            ..PetSettings::default()
+        };
+        preview.press(&settings, SoundSample::Scroll);
+        preview.press(&settings, SoundSample::Purr);
+        let now = Instant::now();
+        preview.play_at(&settings, None, now + Duration::from_secs(2));
+        assert_eq!(last.take(), Some(SoundSample::Purr.event()));
+        preview.play_at(&settings, Some(Interaction), now + Duration::from_secs(3));
+        assert_eq!(last.take(), Some(SoundEvent::Roll));
+        preview.play_at(&settings, None, now + Duration::from_secs(4));
+        assert_eq!(last.take(), Some(SoundEvent::Roll));
+        preview.play_at(&settings, Some(Character), now + Duration::from_secs(5));
+        assert_eq!(last.take(), Some(SoundSample::Purr.event()));
+        for muted in [
+            PetSettings { character_volume: 0., ..settings.clone() },
+            PetSettings { volume: 0., ..settings.clone() },
+            PetSettings { paused: true, ..settings.clone() },
+        ] {
+            preview.press(&muted, SoundSample::Meow);
+            assert_eq!(last.take(), None);
+            preview.play(&muted, Some(Character));
+            assert_eq!(last.take(), None);
+        }
+        preview.play(&settings, Some(Character));
+        assert_eq!(last.take(), Some(SoundSample::Purr.event()));
+    }
+
+    #[test]
+    fn species_switch_refreshes_preview_palette_voice_and_retains_other_profile_on_reset() {
+        let mut s = PetSettings { language: "zh".into(), ..PetSettings::default() };
+        let mut renderer = StickerRenderer::new();
+        let mut buf = CpuFrameBuffer::new(PREVIEW_SIZE_LOGICAL, PREVIEW_SIZE_LOGICAL, 2.);
+        let mut pixels = |s: &PetSettings| {
+            render_prefs_pet_preview(&mut renderer, &mut buf, s, 0.25);
+            buf.rgba_bytes().to_vec()
+        };
+        let black = pixels(&s);
+        let last = std::rc::Rc::new(std::cell::Cell::new(None));
+        let out = last.clone();
+        let mut preview = SoundPreview::new(move |_, event| out.set(event));
+        preview.play_item(&s, SoundSample::Meow);
+        let black_voice = last.take().unwrap();
+        apply_prefs_delta(&mut s, PrefsDelta::SetSpecies(ORANGE_CAT_ID));
+        assert_ne!(black, pixels(&s));
+        assert_eq!(sound_group_titles(&s)[1], "橘猫声音 100%");
+        preview.play_item(&s, SoundSample::Meow);
+        let orange_voice = last.take().unwrap();
+        assert_ne!(orange_voice, black_voice);
+        assert_eq!(orange_voice, SoundSample::Meow.event_for(s.species()));
+        for (idx, swatch) in coat_swatches(&s).iter().enumerate() {
+            apply_swatch_preset(&mut s, idx);
+            assert!(swatch.matches(&s));
+            let hex = |rgb: [u8; 3]| format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            assert_eq!(hex(swatch.preview_primary_rgb), swatch.primary.unwrap_or(s.species().primary_color));
+            assert_eq!(hex(swatch.preview_eye_rgb), swatch.eye.unwrap_or(s.species().eye_ring_color));
+        }
+        s.size = 1.3;
+        s.character_volume = 0.34;
+        let orange = pixels(&s);
+        apply_prefs_delta(&mut s, PrefsDelta::SetSpecies(COW_CAT_ID));
+        let cow = pixels(&s);
+        assert_ne!(cow, black);
+        assert_ne!(cow, orange);
+        assert_eq!(sound_group_titles(&s)[1], "奶牛猫声音 100%");
+        preview.play_item(&s, SoundSample::Meow);
+        let voice = last.take().unwrap();
+        assert_ne!(voice, black_voice);
+        assert_ne!(voice, orange_voice);
+        assert_eq!(voice, SoundSample::Meow.event_for(s.species()));
+        apply_swatch_preset(&mut s, 2);
+        let recolored = pixels(&s);
+        assert_ne!(cow, recolored);
+        apply_prefs_delta(&mut s, PrefsDelta::SetSpecies(BLACK_CAT.id));
+        assert_eq!(pixels(&s), black);
+        apply_prefs_delta(&mut s, PrefsDelta::ResetDefaults);
+        apply_prefs_delta(&mut s, PrefsDelta::SetSpecies(ORANGE_CAT_ID));
+        assert_eq!(s.character_volume, 0.34);
+        assert_eq!(pixels(&s), orange);
+        apply_prefs_delta(&mut s, PrefsDelta::SetSpecies(COW_CAT_ID));
+        assert_eq!(pixels(&s), recolored);
+        apply_prefs_delta(&mut s, PrefsDelta::SetSpecies(ORANGE_CAT_ID));
+        apply_prefs_delta(&mut s, PrefsDelta::ResetDefaults);
+        assert_eq!(s.species_id, ORANGE_CAT_ID);
+        assert_eq!(s.custom_primary_color, None);
+    }
+
+    #[test]
+    fn swatches_only_change_the_visible_coat_and_eye_colors() {
+        let mut settings = PetSettings {
+            custom_secondary_color: Some("#914726".to_owned()),
+            ..PetSettings::default()
+        };
+        for (idx, swatch) in COAT_SWATCHES.iter().enumerate() {
+            apply_prefs_delta(&mut settings, PrefsDelta::ApplySwatch(idx));
+            assert!(swatch.matches(&settings));
+            assert_eq!(settings.custom_secondary_color.as_deref(), Some("#914726"));
+            assert_eq!(COAT_SWATCHES.iter().filter(|s| s.matches(&settings)).count(), 1);
+            for (color, rgb) in [
+                (swatch.primary.unwrap_or(BLACK_CAT.primary_color), swatch.preview_primary_rgb),
+                (swatch.eye.unwrap_or(BLACK_CAT.eye_ring_color), swatch.preview_eye_rgb),
+            ] {
+                let [r, g, b] = rgb;
+                assert_eq!(color, format!("#{r:02X}{g:02X}{b:02X}"));
+            }
+        }
+        apply_prefs_delta(&mut settings, PrefsDelta::ApplySwatch(0));
+        assert_eq!(settings.custom_primary_color, None);
+        assert_eq!(settings.custom_eye_color, None);
+    }
+
+    #[test]
     fn swatch_and_reset_preserve_both_compat_flags_and_preview_draws_pixels() {
         // Test BOTH enabled and disabled combinations of show_bones & show_pointer_dot across reset (P1-05!)
         for &(bones, dot) in &[(true, true), (true, false), (false, true), (false, false)] {
@@ -392,8 +887,9 @@ mod tests {
             s.show_pointer_dot = dot;
             s.size = 2.0;
             s.language = "zh".to_string();
-            apply_swatch_preset(&mut s, 2);
-            assert_eq!(s.custom_primary_color.as_deref(), Some("#E38231"));
+            apply_swatch_preset(&mut s, 1);
+            assert_eq!(s.custom_primary_color.as_deref(), Some("#17171B"));
+            assert_eq!(s.custom_eye_color.as_deref(), Some("#F6C445"));
             assert_eq!(s.show_bones, bones);
             assert_eq!(s.show_pointer_dot, dot);
 
@@ -419,6 +915,41 @@ mod tests {
     }
 
     #[test]
+    fn black_cat_preview_keeps_the_full_idle_cycle_inside_the_card() {
+        let mut renderer = StickerRenderer::new();
+        let mut buf = CpuFrameBuffer::new(PREVIEW_SIZE_LOGICAL, PREVIEW_SIZE_LOGICAL, 2.0);
+        let w = buf.physical_width() as usize;
+        let mut previous_span = 0;
+        for size in [0.5, 1.0, 2.5] {
+            let settings = PetSettings {
+                size,
+                ..PetSettings::default()
+            };
+            let mut widest = 0;
+            for frame in 0..16 {
+                render_prefs_pet_preview(&mut renderer, &mut buf, &settings, frame as f64 / 16.0);
+                let mut left = w;
+                let mut right = 0;
+                for (i, px) in buf.rgba_bytes().chunks_exact(4).enumerate() {
+                    if px[3] > 100 {
+                        let (x, y) = (i % w, i / w);
+                        assert!(
+                            x >= 4 && y >= 4 && x + 4 < w && y + 4 < w,
+                            "Clipped preview at {x},{y} size={size} frame={frame}"
+                        );
+                        left = left.min(x);
+                        right = right.max(x);
+                    }
+                }
+                assert!(right > left);
+                widest = widest.max(right - left);
+            }
+            assert!(widest > previous_span);
+            previous_span = widest;
+        }
+    }
+
+    #[test]
     fn workarea_window_fit_clamps_size_controls_and_placement_inside_tight_displays() {
         // Verify ALL tight/high-DPI work-area scenarios from Round 4 & Round 5 (`P2-R5-01`):
         // - 1280x680 @ 125% DPI
@@ -437,9 +968,9 @@ mod tests {
             );
             assert!(win_fit.origin_x >= 0.0 && win_fit.origin_x + win_fit.outer_w <= wa_w);
             assert!(win_fit.origin_y >= 0.0 && win_fit.origin_y + win_fit.outer_h <= wa_h);
-            // Reset control in prefs_windows.rs sits at x=314, w=98 (right=412), y=450, h=28 (bottom=478).
-            let reset_right_px = (314.0 + 98.0) * dpi_scale * win_fit.horiz_scale;
-            let reset_bottom_px = (450.0 + 28.0) * dpi_scale * win_fit.text_scale;
+            // Check the lower-right Reset button in prefs_windows.rs.
+            let reset_right_px = (334.0 + 126.0) * dpi_scale * win_fit.horiz_scale;
+            let reset_bottom_px = (616.0 + 28.0) * dpi_scale * win_fit.text_scale;
             assert!(
                 reset_right_px <= win_fit.client_w + 0.5,
                 "reset right ({reset_right_px}) overflowed client_w ({}) for {wa_w}x{wa_h}@{dpi_scale}",

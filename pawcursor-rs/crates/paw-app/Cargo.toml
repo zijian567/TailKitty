@@ -21,6 +21,7 @@ libc = "0.2"
 # Windows uses our native Shell_NotifyIconW + CreatePopupMenu tray in src/tray.rs to
 # strictly guarantee ZERO undocumented uxtheme.dll ordinals (RFC §1.2 / P1-13)!
 [target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "0.6"
 tray-icon = "0.27"
 muda = "0.22"
 objc2 = "0.6"
@@ -55,9 +56,9 @@ objc2-app-kit = { version = "0.3", features = [
     "NSImageView",
     "NSMenu",
     "NSMenuItem",
-    "NSPopUpButton",
     "NSResponder",
     "NSScreen",
+    "NSSegmentedControl",
     "NSSlider",
     "NSText",
     "NSTextField",

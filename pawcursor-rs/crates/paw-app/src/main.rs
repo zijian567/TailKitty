@@ -2,7 +2,7 @@
     all(target_os = "windows", not(debug_assertions)),
     windows_subsystem = "windows"
 )]
-//! PawCursor v2 Native CPU Entry Point & M1 4-Workload Hardware Benchmark Suite (RFC F2/F3/F5).
+//! TailKitty v2 Native CPU Entry Point & M1 4-Workload Hardware Benchmark Suite (RFC F2/F3/F5).
 //! Round-2 hardened:
 //! - Per-frame `objc2::rc::autoreleasepool`
 //! - Strict CLI validation (non-zero exit on invalid backend / zero frames / failed click-through check)
@@ -30,8 +30,12 @@ mod settings_store;
 mod timeline;
 mod tray;
 
+/// MAKEINTRESOURCEW(1) matches the RT_GROUP_ICON in pawcursor.rc and build.rs.
+#[cfg(target_os = "windows")]
+const APP_ICON_RESOURCE: windows::core::PCWSTR = windows::core::PCWSTR(1usize as *const u16);
+
 use paw_core::controller::PetController;
-use paw_core::species::resolve_species_str;
+use paw_core::species::{BLACK_CAT, BLACK_CAT_ID, RENDER_SCALE};
 use paw_core::types::PetSettings;
 use paw_core::{
     DisplayEpoch, EffectOwner, LogicalRect, PhysicalDirtyRect, SubmissionPlan, SurfaceLayerRole,
@@ -1847,20 +1851,17 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
     let period_ns: u64 = 8_333_333; // 120Hz
 
     // 4 canonical workloads + worst-case active VFX stress workload (all 192px cases before 576px giant)!
-    let cases: [(&str, &str, MacPresenterKind, u32, f64, bool); 5] = [
-        ("black_cat_default", "black-cat", MacPresenterKind::IoSurface, 192, 1.0, false),
-        ("orange_tabby_default", "orange-tabby", MacPresenterKind::IoSurface, 192, 1.0, false),
-        ("orange_tabby_cgimage", "orange-tabby", MacPresenterKind::CgImage, 192, 1.0, false),
-        ("orange_tabby_vfx_stress", "orange-tabby", MacPresenterKind::IoSurface, 192, 1.0, true),
-        ("orange_tabby_giant", "orange-tabby", MacPresenterKind::IoSurface, 576, 2.5, false),
+    let cases: [(&str, MacPresenterKind, u32, f64, bool); 4] = [
+        ("black_cat_default", MacPresenterKind::IoSurface, 192, 1.0, false),
+        ("black_cat_cgimage", MacPresenterKind::CgImage, 192, 1.0, false),
+        ("black_cat_vfx_stress", MacPresenterKind::IoSurface, 192, 1.0, true),
+        ("black_cat_giant", MacPresenterKind::IoSurface, 576, 2.5, false),
     ];
 
     let mut results = Vec::new();
-    for (tag, species_id, backend, base_tier, pet_scale, stress_vfx) in cases {
-        let species = resolve_species_str(species_id);
+    for (tag, backend, base_tier, pet_scale, stress_vfx) in cases {
         let mut ctrl = PetController::new(cx0, cy0, 0x5041_5732);
         ctrl.update_settings(PetSettings {
-            species_id: species_id.to_string(),
             size: pet_scale,
             sound_enabled: false,
             ..PetSettings::default()
@@ -1872,7 +1873,8 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
 
         // Shared production layout engine enforcing RFC F3 aggregate 3-window WorldFx cap
         // (2 WorldFxBackground windows + 1 WorldHitForeground window = 3 total WorldFx windows!)
-        let mut layout = OverlayLayoutEngine::new(cx0, cy0, base_tier, pet_scale);
+        let max_render_scale = pet_scale * RENDER_SCALE;
+        let mut layout = OverlayLayoutEngine::new_with_render_scale(cx0, cy0, base_tier, max_render_scale);
         let (ripple_w, ripple_h) = layout.ripple_surface_size();
         let (remote_hit_w, remote_hit_h) = layout.remote_hit_surface_size();
 
@@ -1933,7 +1935,6 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
         let mut remote_hit_visible = false;
 
         let mut prev_pet_dirty: Option<PhysicalDirtyRect> = None;
-        let max_render_scale = pet_scale * 1.3;
 
         // 30-frame warmup (pre-warms pools, masks, and PetWindow IOSurfaces)
         let mut now_ms = 1000.0;
@@ -1942,12 +1943,12 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
             ctrl.set_cursor_target(cx0 + ang.cos() * 140.0, cy0 + ang.sin() * 90.0, now_ms);
             now_ms += 8.3333;
             let pose = ctrl.step(1.0 / 120.0, now_ms, None);
-            let render_scale = ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = ctrl.y + 8.0 * render_scale;
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = ctrl.y;
             let plan = layout.plan_frame(
                 &pose,
                 ctrl.facing_angle,
-                species,
+                &BLACK_CAT,
                 ctrl.x,
                 ground_world_y,
                 render_scale,
@@ -1971,7 +1972,7 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
             let mut opts = RenderPetOptions::new(
                 &pose,
                 ctrl.facing_angle,
-                species,
+                &BLACK_CAT,
                 ctrl.x - plan.pet_rect.x,
                 ground_world_y - plan.pet_rect.y,
                 render_scale,
@@ -2044,8 +2045,8 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
         let mut tier_resize_bytes_total = 0usize;
         let mut simultaneous_peak_pool_bytes = 0usize;
 
-        let frame_total_alloc_limit: usize = if species_id == "black-cat" { 500 } else { 900 };
-        let frame_total_kib_limit: f64 = if species_id == "black-cat" { 500.0 } else { 850.0 };
+        let frame_total_alloc_limit: usize = 500;
+        let frame_total_kib_limit: f64 = 500.0;
 
         let cpu_start = process_cpu_time_sec()?;
         let bench_start = Instant::now();
@@ -2086,14 +2087,14 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
                 core_allocs_total += ca;
                 core_bytes_total += cb;
 
-                let render_scale = ctrl.get_effective_scale() * 1.3;
-                let ground_world_y = ctrl.y + 8.0 * render_scale;
+                let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+                let ground_world_y = ctrl.y;
 
                 let (plan, la, lb, _) = measure_allocs_scope(|| {
                     layout.plan_frame(
                         &pose,
                         ctrl.facing_angle,
-                        species,
+                        &BLACK_CAT,
                         ctrl.x,
                         ground_world_y,
                         render_scale,
@@ -2170,7 +2171,7 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
                     let mut opts = RenderPetOptions::new(
                         &pose,
                         ctrl.facing_angle,
-                        species,
+                        &BLACK_CAT,
                         ctrl.x - plan.pet_rect.x,
                         ground_world_y - plan.pet_rect.y,
                         render_scale,
@@ -2222,6 +2223,7 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
                             rh.progress,
                             render_scale,
                             (rh.rect.x, rh.rect.y),
+                            ctrl.facing_angle,
                         );
                     }
                     need_redraw
@@ -2449,7 +2451,7 @@ fn run_macos_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String> {
 
         results.push(M3EngineBenchCase {
             workload_tag: tag.to_string(),
-            species_id: species_id.to_string(),
+            species_id: BLACK_CAT_ID.to_owned(),
             backend: match backend {
                 MacPresenterKind::CgImage => "cgimage".to_string(),
                 MacPresenterKind::IoSurface => "iosurface".to_string(),
@@ -2529,19 +2531,16 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
     let cy0 = disp.logical_bounds.y + disp.logical_bounds.height * 0.5;
     let period_ns: u64 = 8_333_333;
 
-    let cases: [(&str, &str, u32, f64, bool); 4] = [
-        ("black_cat_default", "black-cat", 192, 1.0, false),
-        ("orange_tabby_default", "orange-tabby", 192, 1.0, false),
-        ("orange_tabby_vfx_stress", "orange-tabby", 192, 1.0, true),
-        ("orange_tabby_giant", "orange-tabby", 576, 2.5, false),
+    let cases: [(&str, u32, f64, bool); 3] = [
+        ("black_cat_default", 192, 1.0, false),
+        ("black_cat_vfx_stress", 192, 1.0, true),
+        ("black_cat_giant", 576, 2.5, false),
     ];
 
     let mut results = Vec::new();
-    for (tag, species_id, base_tier, pet_scale, stress_vfx) in cases {
-        let species = resolve_species_str(species_id);
+    for (tag, base_tier, pet_scale, stress_vfx) in cases {
         let mut ctrl = PetController::new(cx0, cy0, 0x5041_5732);
         ctrl.update_settings(PetSettings {
-            species_id: species_id.to_string(),
             size: pet_scale,
             sound_enabled: false,
             ..PetSettings::default()
@@ -2549,7 +2548,8 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
         let mut renderer = StickerRenderer::new();
         let epoch = DisplayEpoch(1);
 
-        let mut layout = OverlayLayoutEngine::new(cx0, cy0, base_tier, pet_scale);
+        let max_render_scale = pet_scale * RENDER_SCALE;
+        let mut layout = OverlayLayoutEngine::new_with_render_scale(cx0, cy0, base_tier, max_render_scale);
         let (ripple_w, ripple_h) = layout.ripple_surface_size();
         let (remote_hit_w, remote_hit_h) = layout.remote_hit_surface_size();
 
@@ -2597,7 +2597,6 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
         let mut remote_hit_visible = false;
 
         let mut prev_pet_dirty: Option<PhysicalDirtyRect> = None;
-        let max_render_scale = pet_scale * 1.3;
         let mut now_ms = 1000.0;
 
         for w in 0..30usize {
@@ -2605,12 +2604,12 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
             ctrl.set_cursor_target(cx0 + ang.cos() * 140.0, cy0 + ang.sin() * 90.0, now_ms);
             now_ms += 8.3333;
             let pose = ctrl.step(1.0 / 120.0, now_ms, None);
-            let render_scale = ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = ctrl.y + 8.0 * render_scale;
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = ctrl.y;
             let plan = layout.plan_frame(
                 &pose,
                 ctrl.facing_angle,
-                species,
+                &BLACK_CAT,
                 ctrl.x,
                 ground_world_y,
                 render_scale,
@@ -2634,7 +2633,7 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
             let mut opts = RenderPetOptions::new(
                 &pose,
                 ctrl.facing_angle,
-                species,
+                &BLACK_CAT,
                 ctrl.x - plan.pet_rect.x,
                 ground_world_y - plan.pet_rect.y,
                 render_scale,
@@ -2707,8 +2706,8 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
         let mut tier_resize_bytes_total = 0usize;
         let mut simultaneous_peak_pool_bytes = 0usize;
 
-        let frame_total_alloc_limit: usize = if species_id == "black-cat" { 500 } else { 900 };
-        let frame_total_kib_limit: f64 = if species_id == "black-cat" { 500.0 } else { 850.0 };
+        let frame_total_alloc_limit: usize = 500;
+        let frame_total_kib_limit: f64 = 500.0;
 
         let bench_start = Instant::now();
         for i in 0..frames {
@@ -2735,13 +2734,13 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
             core_allocs_total += ca;
             core_bytes_total += cb;
 
-            let render_scale = ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = ctrl.y + 8.0 * render_scale;
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = ctrl.y;
             let (plan, la, lb, _) = measure_allocs_scope(|| {
                 layout.plan_frame(
                     &pose,
                     ctrl.facing_angle,
-                    species,
+                    &BLACK_CAT,
                     ctrl.x,
                     ground_world_y,
                     render_scale,
@@ -2801,7 +2800,7 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
                 let mut opts = RenderPetOptions::new(
                     &pose,
                     ctrl.facing_angle,
-                    species,
+                    &BLACK_CAT,
                     ctrl.x - plan.pet_rect.x,
                     ground_world_y - plan.pet_rect.y,
                     render_scale,
@@ -2851,6 +2850,7 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
                         rh.progress,
                         render_scale,
                         (rh.rect.x, rh.rect.y),
+                        ctrl.facing_angle,
                     );
                 }
                 need_redraw
@@ -3061,7 +3061,7 @@ fn run_windows_m3_bench(frames: usize) -> Result<Vec<M3EngineBenchCase>, String>
 
         results.push(M3EngineBenchCase {
             workload_tag: tag.to_string(),
-            species_id: species_id.to_string(),
+            species_id: BLACK_CAT_ID.to_owned(),
             backend: "win32_ulw".to_string(),
             tier_logical_px: layout.current_pet_tier(),
             pet_scale,
@@ -3127,6 +3127,13 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     {
+        if args.len() == 2 && args[1] == "--session-observer" {
+            if runtime_macos::serve_session_queries().is_err() {
+                std::process::exit(1);
+            }
+            return;
+        }
+
         if let Some(b_arg) = args.iter().find_map(|a| a.strip_prefix("--sustain=")) {
             let backend = match b_arg {
                 "cgimage" => MacPresenterKind::CgImage,
@@ -3227,6 +3234,29 @@ fn main() {
             return;
         }
 
+        if let Some(value) = args.iter().find_map(|a| a.strip_prefix("--follow-bench-secs=")) {
+            let with_audio = args.iter().any(|a| a == "--follow-bench-audio");
+            let live = args.iter().any(|a| a == "--follow-bench-live-audio");
+            let species = args.iter().find_map(|a| a.strip_prefix("--follow-bench-species="))
+                .unwrap_or(BLACK_CAT_ID);
+            use runtime_macos::FollowInput;
+            let input = if args.iter().any(|a| a == "--follow-bench-mouse") {
+                FollowInput::Mouse
+            } else if args.iter().any(|a| a == "--follow-bench-display") {
+                FollowInput::SyntheticDisplay
+            } else {
+                FollowInput::Synthetic
+            };
+            match runtime_macos::run_follow_bench(value.parse().unwrap_or(0), with_audio, live, species, input) {
+                Ok(report) => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
+                Err(e) => {
+                    eprintln!("Tracking measurement failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+
         if let Some(suite_arg) = args.iter().find_map(|a| a.strip_prefix("--m5-bench-child=")) {
             let kind = match suite_arg {
                 "cgimage" => MacPresenterKind::CgImage,
@@ -3263,7 +3293,7 @@ fn main() {
 
         if args.iter().any(|a| a == "--help" || a == "-h") {
             eprintln!(
-                "Usage:\n  paw-app [--background] [--open-prefs] [--presenter=cgimage|iosurface]\n  paw-app --m5-bench\n  paw-app --u2-leak-bench [--cycles=20]\n  paw-app --m4-smoke-secs=2.0\n  paw-app --m1-bench [--backend=both|cgimage|iosurface] [--frames=180]\n  paw-app --m3-bench [--frames=240]\n  paw-app --sustain=cgimage|iosurface [--tier=192] [--warmup-secs=2] [--measure-secs=5]"
+                "Usage:\n  paw-app [--background] [--open-prefs] [--presenter=cgimage|iosurface]\n  paw-app --m5-bench\n  paw-app --follow-bench-secs=10 [--follow-bench-species=ID] [--follow-bench-mouse | --follow-bench-display] [--follow-bench-audio | --follow-bench-live-audio]\n  paw-app --u2-leak-bench [--cycles=20]\n  paw-app --m4-smoke-secs=2.0\n  paw-app --m1-bench [--backend=both|cgimage|iosurface] [--frames=180]\n  paw-app --m3-bench [--frames=240]\n  paw-app --sustain=cgimage|iosurface [--tier=192] [--warmup-secs=2] [--measure-secs=5]"
             );
             return;
         }
@@ -3308,7 +3338,7 @@ fn main() {
             }
         };
         if let Err(e) = runtime_macos::run_macos_desktop_app(open_prefs, presenter) {
-            eprintln!("PawCursor runtime error: {e}");
+            eprintln!("TailKitty runtime error: {e}");
             std::process::exit(1);
         }
         return;
@@ -3353,7 +3383,7 @@ fn main() {
 
         let open_prefs = args.iter().any(|a| a == "--open-prefs");
         if let Err(e) = runtime_windows::run_windows_desktop_app(open_prefs) {
-            eprintln!("PawCursor Windows runtime error: {e}");
+            eprintln!("TailKitty Windows runtime error: {e}");
             std::process::exit(1);
         }
         return;

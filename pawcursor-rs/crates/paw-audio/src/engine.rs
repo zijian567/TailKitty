@@ -12,12 +12,13 @@
 //!   failures and stream errors, and separates telemetry counters cleanly.
 //! - **P2-03**: Equilibrium-accurate `U16` (`32768`) conversion + supported-config format negotiation.
 
-use crate::dsp::{AudioCommand, SynthEngine, DEFAULT_SILENCE_RELEASE_SEC};
+use crate::dsp::{AudioCommand, SoundSwitches, SynthEngine, DEFAULT_SILENCE_RELEASE_SEC};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 #[cfg(not(target_os = "macos"))]
 use cpal::DeviceId;
 use cpal::{Device, ErrorKind, SampleFormat, Stream, StreamConfig, SupportedStreamConfig};
 use paw_core::controller::SoundEvent;
+use paw_core::types::PetSettings;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -28,7 +29,7 @@ pub const MAX_CMDS_PER_CALLBACK: usize = 32;
 
 /// Single-atomic 64-bit real-time snapshot (`P1-R2-02`):
 /// - bits `32..64`: `acked_seq` (lower 32 bits, wrapping-safe)
-/// - bits `26..32`: `active_voices` (`0..=63`, capped at 63; max engine voices = 24)
+/// - bits `26..32`: `active_voices` (`0..=63`, capped at 63, 24 normal voices plus 1 preview)
 /// - bits `0..26`:  `silent_samples` (`0..=67_108_863` = `>1,398 s` at 48 kHz, saturated)
 ///
 /// Packing all three into ONE `AtomicU64` makes cross-atomic tearing (reading stale 3s silence
@@ -87,6 +88,8 @@ pub fn classify_stream_error(kind: ErrorKind) -> StreamErrorAction {
 #[inline]
 fn drain_bounded_commands(consumer: &mut Consumer<AudioCommand>, synth: &mut SynthEngine) {
     let budget = consumer.slots().min(MAX_CMDS_PER_CALLBACK);
+    // Snapshot switches after the producer's command publication.
+    synth.sync_sound_groups();
     for _ in 0..budget {
         match consumer.pop() {
             Ok(cmd) => synth.handle_command(cmd),
@@ -240,13 +243,16 @@ impl AudioStreamLifecycle {
     }
 
     pub fn set_config(&mut self, enabled: bool, volume: f64) -> bool {
+        let just_muted = self.enabled && !enabled;
         self.enabled = enabled;
         self.volume = if volume.is_finite() {
             volume.clamp(0.0, 1.0)
         } else {
             0.72
         };
-        if (!self.enabled || self.volume <= 0.01) && self.state == AudioEngineState::Running {
+        // A preview may have opened a stream while muted. Live gain changes
+        // must not tear that stream down until a mute edge or zero volume.
+        if (just_muted || self.volume <= 0.0) && self.state == AudioEngineState::Running {
             self.state = AudioEngineState::IdleClosed;
             self.telemetry.mute_drops += 1;
             return true;
@@ -256,7 +262,13 @@ impl AudioStreamLifecycle {
 
     /// Returns `true` if the engine is currently closed and eligible to attempt opening a stream.
     pub fn should_attempt_open(&self) -> bool {
-        self.enabled && self.volume > 0.01 && self.state == AudioEngineState::IdleClosed
+        self.can_open(Playback::Normal)
+    }
+
+    fn can_open(&self, playback: Playback) -> bool {
+        (self.enabled || playback == Playback::Preview)
+            && self.volume > 0.0
+            && self.state == AudioEngineState::IdleClosed
     }
 
     pub fn record_open_attempt(&mut self, succeeded: bool) {
@@ -592,9 +604,22 @@ pub(crate) fn evaluate_route_invalidation(
     }
 }
 
+/// Previews bypass the preference switches for one command only. A normal
+/// trigger never gains permission from an already-open preview stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Playback {
+    Normal,
+    Preview,
+}
+
 /// Production desktop audio engine with lazy hardware open, sequence-guarded 3s silence auto-drop,
 /// bounded lock-free `rtrb` command queue, and non-destructive macOS auto-reroute coordination (`P1-R2-04`).
 pub struct AudioEngine {
+    pub(crate) switches: SoundSwitches,
+    // Shared only with the macOS owner thread and its client. Each stream
+    // captures its own generation so an old callback cannot outlive a mute.
+    #[cfg(target_os = "macos")]
+    pub(crate) output_gate: crate::macos::OutputGate,
     lifecycle: AudioStreamLifecycle,
     enabled: bool,
     volume: f64,
@@ -627,6 +652,9 @@ impl AudioEngine {
             passive_mac_route_change_flag.clone(),
         );
         Self {
+            #[cfg(target_os = "macos")]
+            output_gate: Default::default(),
+            switches: SoundSwitches::default(),
             lifecycle,
             enabled,
             volume: if volume.is_finite() {
@@ -662,7 +690,27 @@ impl AudioEngine {
         self.mac_watcher.is_registered()
     }
 
+    /// Only the actual output callback can acknowledge a queued trigger.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn acknowledged_trigger(&self) -> Option<u64> {
+        self.active.as_ref().and_then(|stream| {
+            let (acked, _, _) = unpack_rt_state(stream.packed_rt_state.load(Ordering::Acquire));
+            (stream.enqueued_seq != 0 && seq32_has_acked(acked, stream.enqueued_seq))
+                .then_some(stream.enqueued_seq)
+        })
+    }
+
+    pub fn apply_settings(&mut self, settings: &PetSettings) {
+        self.switches.update(settings);
+        self.set_config(settings.sound_enabled, settings.volume);
+    }
+
     pub fn set_config(&mut self, enabled: bool, volume: f64) {
+        // Group sliders are read independently by the callback. Avoid filling
+        // the bounded event queue with unchanged master settings during a drag.
+        if self.enabled == enabled && self.volume == volume {
+            return;
+        }
         self.enabled = enabled;
         self.volume = if volume.is_finite() {
             volume.clamp(0.0, 1.0)
@@ -760,15 +808,19 @@ impl AudioEngine {
             }
         };
 
-        let mut synth = SynthEngine::new(sample_rate, 0x5041_5732);
+        let mut synth = SynthEngine::with_switches(sample_rate, 0x5041_5732, self.switches.clone());
         synth.set_config(self.enabled, self.volume);
         let mut f32_scratch = vec![0.0f32; 4096 * channels.max(1)];
+        #[cfg(target_os = "macos")]
+        let gate = self.output_gate.clone();
 
         let stream = match sample_format {
             SampleFormat::F32 => device.build_output_stream(
                 config,
                 move |data: &mut [f32], _| {
                     process_audio_callback_f32(&mut consumer, &mut synth, data, channels, &state_cb);
+                    #[cfg(target_os = "macos")]
+                    gate.silence_if_cancelled(data, 0.0);
                 },
                 err_fn,
                 None,
@@ -784,6 +836,8 @@ impl AudioEngine {
                         &mut f32_scratch,
                         &state_cb,
                     );
+                    #[cfg(target_os = "macos")]
+                    gate.silence_if_cancelled(data, 0);
                 },
                 err_fn,
                 None,
@@ -799,6 +853,8 @@ impl AudioEngine {
                         &mut f32_scratch,
                         &state_cb,
                     );
+                    #[cfg(target_os = "macos")]
+                    gate.silence_if_cancelled(data, 32768);
                 },
                 err_fn,
                 None,
@@ -831,11 +887,25 @@ impl AudioEngine {
 
     /// Triggers a `SoundEvent`, lazily opening (or reopening after hot-switch) the output stream.
     pub fn trigger(&mut self, event: SoundEvent) {
+        self.trigger_at_revision(event, self.switches.revision(event.kind()), Playback::Normal);
+    }
+
+    /// Play one explicitly requested sample at the current gains without
+    /// writing to the normal sound switches or changing the settings.
+    pub fn preview(&mut self, event: SoundEvent) {
+        self.trigger_at_revision(event, self.switches.revision(event.kind()), Playback::Preview);
+    }
+
+    pub(crate) fn trigger_at_revision(&mut self, event: SoundEvent, revision: u64, playback: Playback) {
         self.poll_lifecycle();
-        if !self.enabled || self.volume <= 0.01 {
+        if self.volume <= 0.0
+            || self.switches.volume(event.kind()) <= 0.0
+            || revision != self.switches.revision(event.kind())
+            || (playback == Playback::Normal && (!self.enabled || revision & 1 != 0))
+        {
             return;
         }
-        if self.active.is_none() && self.lifecycle.should_attempt_open() {
+        if self.active.is_none() && self.lifecycle.can_open(playback) {
             if let Some(until) = self.reopen_backoff_until {
                 if Instant::now() < until {
                     return;
@@ -855,10 +925,11 @@ impl AudioEngine {
         }
         if let Some(act) = &mut self.active {
             let next_seq = act.enqueued_seq.wrapping_add(1);
-            match act.producer.push(AudioCommand::Trigger {
-                seq: next_seq,
-                event,
-            }) {
+            let command = match playback {
+                Playback::Normal => AudioCommand::Trigger { seq: next_seq, event, revision },
+                Playback::Preview => AudioCommand::Preview { seq: next_seq, event, revision },
+            };
+            match act.producer.push(command) {
                 Ok(()) => {
                     act.enqueued_seq = next_seq;
                 }
@@ -1028,6 +1099,102 @@ impl Drop for AudioEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_off_one_group_keeps_the_other_playing_and_cancels_delayed_taps() {
+        use paw_core::rig3d::PawSide;
+
+        let switches = SoundSwitches::default();
+        let mut synth = SynthEngine::with_switches(48_000, 42, switches.clone());
+        let (mut tx, mut rx) = RingBuffer::<AudioCommand>::new(32);
+        let state = AtomicU64::new(0);
+        let mut out = [0.0; 256];
+        for interaction in [false, true] {
+            switches.update(&PetSettings::default());
+            for (idx, event) in [
+                SoundEvent::PawTap { side: PawSide::Both },
+                SoundEvent::Roll,
+                SoundEvent::YarnRub,
+                SoundEvent::YarnDrop,
+                SoundEvent::Vocal { pitch_factor: 1.0, quiet: false },
+                SoundEvent::Purr { duration_sec: 1.2 },
+                SoundEvent::Dizzy,
+            ].into_iter().enumerate() {
+                tx.push(AudioCommand::Trigger {
+                    seq: idx as u64 + 1, event, revision: switches.revision(event.kind()),
+                }).unwrap();
+            }
+            process_audio_callback_f32(&mut rx, &mut synth, &mut out, 1, &state);
+            assert_eq!(synth.active_voice_count(), 8);
+            switches.update(&PetSettings {
+                interaction_sound_enabled: interaction,
+                character_sound_enabled: !interaction,
+                ..PetSettings::default()
+            });
+            process_audio_callback_f32(&mut rx, &mut synth, &mut out, 1, &state);
+            assert_eq!(synth.active_voice_count(), if interaction { 5 } else { 3 });
+            assert!(out.iter().any(|v| v.abs() > 0.00001));
+
+            switches.update(&PetSettings {
+                interaction_sound_enabled: false,
+                character_sound_enabled: false,
+                ..PetSettings::default()
+            });
+            process_audio_callback_f32(&mut rx, &mut synth, &mut out, 1, &state);
+            assert_eq!(synth.active_voice_count(), 0);
+            assert_eq!(out, [0.; 256]);
+        }
+    }
+
+    #[test]
+    fn rapid_reenable_does_not_replay_a_full_backlog_or_block_acknowledgement() {
+        let switches = SoundSwitches::default();
+        let mut synth = SynthEngine::with_switches(48_000, 42, switches.clone());
+        let (mut tx, mut rx) = RingBuffer::<AudioCommand>::new(128);
+        let state = AtomicU64::new(0);
+        let mut out = [0.0; 128];
+        for seq in 1..=128 {
+            tx.push(AudioCommand::Trigger {
+                seq, event: SoundEvent::YarnDrop, revision: 0,
+            }).unwrap();
+        }
+        switches.update(&PetSettings {
+            interaction_sound_enabled: false,
+            ..PetSettings::default()
+        });
+        switches.update(&PetSettings::default());
+        for _ in 0..(128 / MAX_CMDS_PER_CALLBACK) {
+            process_audio_callback_f32(&mut rx, &mut synth, &mut out, 1, &state);
+            assert_eq!(out, [0.; 128]);
+        }
+        assert_eq!(synth.last_acked_seq(), 128);
+        let event = SoundEvent::YarnDrop;
+        tx.push(AudioCommand::Trigger {
+            seq: 129, event, revision: switches.revision(event.kind()),
+        }).unwrap();
+        process_audio_callback_f32(&mut rx, &mut synth, &mut out, 1, &state);
+        assert_eq!(synth.last_acked_seq(), 129);
+        assert!(out.iter().any(|v| v.abs() > 0.00001));
+    }
+
+    #[test]
+    fn muted_preview_keeps_live_gain_without_allowing_normal_reopens() {
+        let mut lc = AudioStreamLifecycle::new(3.);
+        lc.set_config(false, 0.39);
+        assert!(!lc.should_attempt_open());
+        assert!(lc.can_open(Playback::Preview));
+        lc.record_open_attempt(true);
+        assert!(!lc.set_config(false, 0.01));
+        assert_eq!(lc.state(), AudioEngineState::Running);
+        assert!(lc.set_config(false, 0.));
+        assert!(!lc.can_open(Playback::Preview));
+        lc.set_config(false, 0.01);
+        assert!(lc.can_open(Playback::Preview));
+        assert!(!lc.should_attempt_open());
+        lc.record_open_attempt(true);
+        assert!(lc.poll_silence(3.1, 0, 1, 1));
+        assert!(!lc.should_attempt_open());
+    }
 
     #[test]
     fn lifecycle_separates_counters_blocks_unacked_silence_race_and_recovers_on_device_switch() {

@@ -13,8 +13,6 @@ objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDictio
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSColor", "NSColorSpace", "NSEvent", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }
 objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
-objc2-core-graphics = { version = "0.3", features = ["CGColorSpace", "CGDataProvider", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage"] }
-objc2-io-surface = { version = "0.3", features = ["IOSurfaceRef"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.61", features = [

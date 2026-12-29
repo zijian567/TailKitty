@@ -11,6 +11,10 @@
 
 pub mod dsp;
 pub mod engine;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{MacAudio, MacAudioStatus};
 
 pub use dsp::{AudioCommand, SynthEngine, DEFAULT_SILENCE_RELEASE_SEC, MAX_VOICES};
 pub use engine::{

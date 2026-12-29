@@ -1,14 +1,12 @@
 //! M3 SDF Occlusion Golden Parity (RFC Clause F1: 0 flips, 3 independent mutant killers!)
-//! + Full 560-pose production query stream & dual-contour topology verification
+//! + Full 80-pose production query stream & dual-contour topology verification
 //! + Tight-bounds 100% pixel enclosure, `sub_mask` reuse invariance, rollover & color hardening
-//! + Full 56-pose (7 species × 8 directions) & 6-vocal Visual QA Contact Sheets.
 
 use paw_core::clips::{evaluate_clip_pose, ClipEvalDynamics};
 use paw_core::controller::{ClickRipple, PetController, TargetRipple};
 use paw_core::rig3d::{PawImpactVfx, PawSide};
-use paw_core::species::{resolve_species, resolve_species_str, SPECIES_LIST};
-use paw_core::types::{ClipId, Direction8, PetSettings, SpeciesId, CLIP_LIST};
-use paw_core::yarn::YarnBallPhysics;
+use paw_core::species::{BLACK_CAT, BLACK_CAT_ID, RENDER_SCALE};
+use paw_core::types::{ClipId, Direction8, PetSettings, CLIP_LIST};
 use paw_core::PhysicalDirtyRect;
 use paw_render::glyphs::{build_elliptical_arc_path, parse_hex_color_checked};
 use paw_render::layout::{BgSlotPlan, OverlayLayoutEngine, MAX_BG_FX_SLOTS, MAX_TOTAL_WORLD_FX_WINDOWS};
@@ -23,16 +21,12 @@ use paw_render::sticker::{
 use paw_render::CpuFrameBuffer;
 use serde::Deserialize;
 use std::path::PathBuf;
-use tiny_skia::{Color, Pixmap};
+use tiny_skia::Pixmap;
 
 fn golden_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/golden")
         .join(name)
-}
-
-fn repo_qa_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/qa")
 }
 
 #[derive(Deserialize)]
@@ -75,6 +69,8 @@ struct SdfOcclusionGolden {
     f32_addr_mutant_kill_flips: usize,
     f32_thresh_mutant_kill_flips: usize,
     critical_f1_poses: Vec<GoldenOcclusionPose>,
+    grid_pose_count: usize,
+    total_queries: usize,
     grid_poses: Vec<GoldenOcclusionPose>,
 }
 
@@ -116,10 +112,13 @@ fn golden_sdf_occlusion_zero_flips_and_kills_three_independent_mutants() {
     let mut thresh_only_mutant_kills = 0usize;
 
     for cp in &golden.critical_f1_poses {
-        let sp = resolve_species_str(&cp.species_id);
+        assert_eq!(cp.species_id, BLACK_CAT_ID);
+        let sp = &BLACK_CAT;
         let clip = ClipId::from_str(&cp.clip_id).unwrap();
         let pose = evaluate_clip_pose(clip, cp.phase, sp, &dyn_default);
-        let report = renderer.collect_production_occlusion(&pose, cp.angle_rad, sp, false, 3.0);
+        let options = RenderPetOptions::new(&pose, cp.angle_rad, sp, 0.0, 0.0, 1.0);
+        let report =
+            renderer.collect_production_occlusion(&pose, cp.angle_rad, sp, false, options.outline_width);
 
         assert!((report.origin_x - cp.origin_x).abs() < 1e-9, "{}: originX", cp.tag);
         assert!((report.origin_y - cp.origin_y).abs() < 1e-9, "{}: originY", cp.tag);
@@ -251,18 +250,22 @@ fn golden_sdf_occlusion_zero_flips_and_kills_three_independent_mutants() {
         "Mutant 3 proof failed: naive (x+0.5).floor() must flip to col 1 (occluded)"
     );
 
-    // 2. Verify ALL 560 grid poses via FULL production `collect_production_occlusion()`!
+    // 2. Verify ALL 80 grid poses via FULL production `collect_production_occlusion()`!
     //    Checks production query count, sampled query stream parity, AND BOTH fur + sticker contours!
     let mut total_grid_queries = 0usize;
     let mut max_fur_area_diff = 0.0f64;
     let mut max_sticker_area_diff = 0.0f64;
 
-    assert_eq!(golden.grid_poses.len(), 560);
+    assert_eq!(golden.grid_pose_count, 80);
+    assert_eq!(golden.grid_poses.len(), golden.grid_pose_count);
     for gp in &golden.grid_poses {
-        let sp = resolve_species_str(&gp.species_id);
+        assert_eq!(gp.species_id, BLACK_CAT_ID);
+        let sp = &BLACK_CAT;
         let clip = ClipId::from_str(&gp.clip_id).unwrap();
         let pose = evaluate_clip_pose(clip, gp.phase, sp, &dyn_default);
-        let report = renderer.collect_production_occlusion(&pose, gp.angle_rad, sp, false, 3.0);
+        let options = RenderPetOptions::new(&pose, gp.angle_rad, sp, 0.0, 0.0, 1.0);
+        let report =
+            renderer.collect_production_occlusion(&pose, gp.angle_rad, sp, false, options.outline_width);
 
         assert_eq!(
             report.queries.len(),
@@ -314,7 +317,8 @@ fn golden_sdf_occlusion_zero_flips_and_kills_three_independent_mutants() {
             gp.sticker_area
         );
 
-        for q in &gp.queries {
+        for (idx, q) in gp.queries.iter().enumerate() {
+            assert_eq!(q.query_index, idx);
             total_grid_queries += 1;
             let got = report
                 .queries
@@ -344,39 +348,52 @@ fn golden_sdf_occlusion_zero_flips_and_kills_three_independent_mutants() {
         }
     }
 
-    assert!(
-        total_grid_queries >= 15_000,
-        "Expected full 15,517+ grid queries, only checked {total_grid_queries}"
-    );
+    assert_eq!(total_grid_queries, 107);
+    assert_eq!(total_critical_queries, 6);
+    assert_eq!(golden.total_queries, total_grid_queries + total_critical_queries);
     eprintln!(
-        "[M3 paw-render] sdf_occlusion_golden PASS: 0 flips across {total_critical_queries} critical F1 queries + {total_grid_queries} FULL production grid queries (560 poses, 100% coverage), mutants killed: addr={addr_only_mutant_kills}, thresh={thresh_only_mutant_kills}, round=1, max_fur_diff={max_fur_area_diff:.3e}, max_sticker_diff={max_sticker_area_diff:.3e}"
+        "[M3 paw-render] sdf_occlusion_golden PASS: 0 flips across {total_critical_queries} critical F1 queries + {total_grid_queries} FULL production grid queries (80 poses, 100% coverage), mutants killed: addr={addr_only_mutant_kills}, thresh={thresh_only_mutant_kills}, round=1, max_fur_diff={max_fur_area_diff:.3e}, max_sticker_diff={max_sticker_area_diff:.3e}"
     );
 }
 
 #[test]
 fn sdf_robustness_rollover_rim_precision_color_and_mask_reuse() {
     // 1. Forced march_stamp rollover at u32::MAX -> must match normal extraction identically (P2-03!)
-    let sp = resolve_species(SpeciesId::OrangeTabby);
+    let sp = &BLACK_CAT;
     let pose = evaluate_clip_pose(ClipId::Walk, 0.25, sp, &ClipEvalDynamics::default());
     let mut sdf = MultiPartSdfCompositor::new(96, 96);
     let mut pool_a = ContourPool::with_capacity(4096, 32);
     let mut pool_b = ContourPool::with_capacity(4096, 32);
-    populate_character_sdf(&mut sdf, &pose, Direction8::DownRight.angle_rad(), sp, false);
-    sdf.extract_union_contours_into(3.0, 2, 3, &mut pool_a);
+    let angle = Direction8::DownRight.angle_rad();
+    let opts = RenderPetOptions::new(&pose, angle, sp, 0.0, 0.0, RENDER_SCALE);
+    populate_character_sdf(&mut sdf, &pose, angle, sp, false);
+    sdf.extract_union_contours_into(opts.outline_width, 2, 3, &mut pool_a);
     sdf.set_march_stamp_for_test(u32::MAX);
-    sdf.extract_union_contours_into(3.0, 2, 3, &mut pool_b);
+    sdf.extract_union_contours_into(opts.outline_width, 2, 3, &mut pool_b);
     assert_eq!(pool_a.ranges, pool_b.ranges);
     assert_eq!(pool_a.points, pool_b.points);
     assert!(!sdf.contour_truncated);
 
-    // 2. P2-01 / P2-R3-06 exact f32 rim weight bit pin on black-cat idle right phase=0.015924547:
-    //    must produce exact 7-point span beginning at 0x3d75c290 (killing f64 rim mutant!).
-    let black = resolve_species(SpeciesId::BlackCat);
-    let p_rim = evaluate_clip_pose(ClipId::Idle, 0.015924547, black, &ClipEvalDynamics::default());
-    populate_character_sdf(&mut sdf, &p_rim, Direction8::Right.angle_rad(), black, false);
+    // 2. P2-01 / P2-R3-06: two overlapping flat discs isolate rim precision from animal poses.
+    // The body depth puts the first weight one f32 step above the 0.06 cutoff.
+    // Keeping raw or smoothed weights in f64 drops that point, leaving only six.
+    sdf.begin(0.0, 0.0, 1.0);
+    sdf.add_ellipse(
+        paw_render::sdf::PART_BODY,
+        0.0,
+        0.0,
+        0.038_308_725,
+        3.0,
+        3.0,
+        0.0,
+        0.0,
+        0.0,
+    );
+    sdf.add_ellipse(PART_LEG_FR, 1.0, 0.5, 3.8, 2.0, 2.0, 0.0, 0.0, 0.0);
+    sdf.compose_union(0.0, 0.0);
     let mut rims = RimSpanPool::with_capacity(1024, 32);
     sdf.extract_part_rim_spans_into(PART_LEG_FR, 0, 2.6, 6.5, &mut rims);
-    assert_eq!(rims.ranges.len(), 1, "expected 1 rim span on black-cat idle right PART_LEG_FR");
+    assert_eq!(rims.ranges.len(), 1, "expected 1 rim span on overlapping discs");
     assert_eq!(rims.weights.len(), 7, "P2-01 f32 rim weight span must have exact length 7");
     assert_eq!(
         rims.weights[0].to_bits(),
@@ -410,7 +427,7 @@ fn sdf_robustness_rollover_rim_precision_color_and_mask_reuse() {
         hb
     );
 
-    // 3. Color parser safety (P1-14: no UTF-8 panic, rejects 5/7-digit, accepts #f008, empty custom preserves orange)
+    // 3. Color parser safety (P1-14: no UTF-8 panic, rejects 5/7-digit, accepts #f008, empty custom preserves the palette)
     assert!(parse_hex_color_checked("#猫", None).is_none());
     assert!(parse_hex_color_checked("#12345", None).is_none());
     assert!(parse_hex_color_checked("#1234567", None).is_none());
@@ -421,18 +438,18 @@ fn sdf_robustness_rollover_rim_precision_color_and_mask_reuse() {
     let mut r2 = StickerRenderer::new();
     let mut p1 = Pixmap::new(256, 256).unwrap();
     let mut p2 = Pixmap::new(256, 256).unwrap();
-    let opts_none = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), sp, 128.0, 160.0, 1.3);
+    let opts_none = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), sp, 128.0, 160.0, RENDER_SCALE);
     let mut opts_empty = opts_none.clone();
     opts_empty.custom_primary_color = Some("");
     r1.render_to_pixmap(&mut p1, 1.0, &opts_none);
     r2.render_to_pixmap(&mut p2, 1.0, &opts_empty);
-    assert_eq!(p1.data(), p2.data(), "empty custom_primary_color must preserve flagship orange!");
+    assert_eq!(p1.data(), p2.data(), "empty custom_primary_color must preserve the default coat");
 
     // 4. Reused vs fresh renderer pixel-identical check for fur_mask & sub_mask at fractional DPRs & clipped faces (P2-04!)
     let mut reused = StickerRenderer::new();
     let poses = [
         (ClipId::Meow, 0.45, 96.0, 110.0),     // open mouth + tongue + fangs
-        (ClipId::Idle, 0.15, 96.0, 110.0),     // detailed orange iris + catchlights
+        (ClipId::Idle, 0.15, 96.0, 110.0),     // golden eye rings
         (ClipId::Sleep, 0.30, 8.0, 18.0),      // partially clipped off top-left edge
         (ClipId::Meow, 0.50, -400.0, -400.0),  // completely offscreen
         (ClipId::Walk, 0.33, 96.0, 118.0),     // back on-screen after offscreen
@@ -442,7 +459,7 @@ fn sdf_robustness_rollover_rim_precision_color_and_mask_reuse() {
         let ph = (192.0 * dpr).round() as u32;
         for &(clip, ph_val, cx, gy) in &poses {
             let p = evaluate_clip_pose(clip, ph_val, sp, &ClipEvalDynamics::default());
-            let opts = RenderPetOptions::new(&p, Direction8::DownRight.angle_rad(), sp, cx, gy, 1.3);
+            let opts = RenderPetOptions::new(&p, Direction8::DownRight.angle_rad(), sp, cx, gy, RENDER_SCALE);
             let mut pix_reused = Pixmap::new(pw, ph).unwrap();
             let mut pix_fresh = Pixmap::new(pw, ph).unwrap();
             reused.render_to_pixmap(&mut pix_reused, dpr, &opts);
@@ -538,50 +555,48 @@ fn tight_bounds_encloses_100_percent_of_drawn_pixels() {
         );
     };
 
-    // Exact GPT-6.3 counterexample (P1-08): Dachshund right-paw up-right phase=0.8 shadow=false/true!
-    let dach = resolve_species(SpeciesId::Dachshund);
-    let dach_pose = evaluate_clip_pose(ClipId::RightPaw, 0.8, dach, &dyn_default);
+    // Exercise the raised paw silhouette with and without ground shadow.
+    let cat = &BLACK_CAT;
+    let paw_pose = evaluate_clip_pose(ClipId::RightPaw, 0.8, cat, &dyn_default);
     for shadow in [false, true] {
         let mut opts = RenderPetOptions::new(
-            &dach_pose,
+            &paw_pose,
             Direction8::UpRight.angle_rad(),
-            dach,
+            cat,
             160.0,
             180.0,
-            1.3,
+            RENDER_SCALE,
         );
         opts.show_ground_shadow = shadow;
-        assert_encloses(&mut renderer, &mut buf, &opts, &format!("dachshund right-paw shadow={shadow}"));
+        assert_encloses(&mut renderer, &mut buf, &opts, &format!("black cat right-paw shadow={shadow}"));
     }
 
-    // All 16 clips on Orange Tabby + loudest vocal label ("THUMP!") + bones + rebased world_hit!
-    let orange = resolve_species(SpeciesId::OrangeTabby);
-    let rabbit = resolve_species(SpeciesId::GreyRabbit);
+    // All clips, a loud call, skeleton and rebased world hit.
     for meta in &CLIP_LIST {
         let clip = meta.id;
         let phase = if clip == ClipId::BothPaws { 0.52 } else { 0.45 };
-        let pose = evaluate_clip_pose(clip, phase, orange, &dyn_default);
-        let opts = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), orange, 160.0, 195.0, 1.3);
-        assert_encloses(&mut renderer, &mut buf, &opts, &format!("orange {clip:?}"));
+        let pose = evaluate_clip_pose(clip, phase, cat, &dyn_default);
+        let opts = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), cat, 160.0, 195.0, RENDER_SCALE);
+        assert_encloses(&mut renderer, &mut buf, &opts, &format!("black cat {clip:?}"));
     }
     let mut loud_dyn = ClipEvalDynamics::default();
     loud_dyn.loud_vocal = Some(true);
-    let rabbit_meow = evaluate_clip_pose(ClipId::Meow, 0.50, rabbit, &loud_dyn);
-    let opts_rm = RenderPetOptions::new(&rabbit_meow, Direction8::DownRight.angle_rad(), rabbit, 160.0, 195.0, 1.3);
-    assert_encloses(&mut renderer, &mut buf, &opts_rm, "rabbit THUMP! speech bubble");
+    let meow = evaluate_clip_pose(ClipId::Meow, 0.50, cat, &loud_dyn);
+    let meow_opts = RenderPetOptions::new(&meow, Direction8::DownRight.angle_rad(), cat, 160.0, 195.0, RENDER_SCALE);
+    assert_encloses(&mut renderer, &mut buf, &meow_opts, "loud meow");
 
-    let mut bones_opts = opts_rm.clone();
+    let mut bones_opts = meow_opts.clone();
     bones_opts.show_bones = true;
-    assert_encloses(&mut renderer, &mut buf, &bones_opts, "rabbit show_bones");
+    assert_encloses(&mut renderer, &mut buf, &bones_opts, "skeleton");
 
     // Rebased world_hit ticks inside PetWindow (P1-06 + P1-08!)
-    let mut wh_pose = evaluate_clip_pose(ClipId::BothPaws, 0.52, orange, &dyn_default);
+    let mut wh_pose = evaluate_clip_pose(ClipId::BothPaws, 0.52, cat, &dyn_default);
     wh_pose.vfx.paw_impact = Some(PawImpactVfx {
         side: PawSide::Both,
         progress: 0.4,
         world_hit: Some((1240.0, 720.0)),
     });
-    let mut wh_opts = RenderPetOptions::new(&wh_pose, Direction8::DownRight.angle_rad(), orange, 160.0, 195.0, 1.3);
+    let mut wh_opts = RenderPetOptions::new(&wh_pose, Direction8::DownRight.angle_rad(), cat, 160.0, 195.0, RENDER_SCALE);
     wh_opts.surface_origin = (1000.0, 500.0); // -> local (240, 220)
     wh_opts.render_world_hit_ticks = true;
     assert_encloses(&mut renderer, &mut buf, &wh_opts, "rebased world_hit inside surface");
@@ -589,8 +604,8 @@ fn tight_bounds_encloses_100_percent_of_drawn_pixels() {
 
 #[test]
 fn world_hit_rebasing_and_remote_foreground_window() {
-    let orange = resolve_species(SpeciesId::OrangeTabby);
-    let mut pose = evaluate_clip_pose(ClipId::LeftPaw, 0.50, orange, &ClipEvalDynamics::default());
+    let cat = &BLACK_CAT;
+    let mut pose = evaluate_clip_pose(ClipId::LeftPaw, 0.50, cat, &ClipEvalDynamics::default());
     pose.vfx.paw_impact = Some(PawImpactVfx {
         side: PawSide::Left,
         progress: 0.35,
@@ -601,7 +616,7 @@ fn world_hit_rebasing_and_remote_foreground_window() {
     let mut buf = CpuFrameBuffer::new(192, 192, 1.0);
 
     // Case A: rebased inside local 192x192 window (`surface_origin = (1000, 600)` -> `(140, 80)`)
-    let mut opts = RenderPetOptions::new(&pose, Direction8::Right.angle_rad(), orange, 60.0, 120.0, 1.3);
+    let mut opts = RenderPetOptions::new(&pose, Direction8::Right.angle_rad(), cat, 60.0, 120.0, RENDER_SCALE);
     opts.surface_origin = (1000.0, 600.0);
     opts.render_world_hit_ticks = true;
     buf.clear_transparent();
@@ -631,7 +646,9 @@ fn world_hit_rebasing_and_remote_foreground_window() {
     // Remote WorldHitForeground window draws cleanly at rebased origin `(1100, 640)` -> `(40, 40)`!
     let mut remote_buf = CpuFrameBuffer::new(80, 80, 1.0);
     remote_buf.clear_transparent();
-    render_paw_impact_ticks_in_window(&mut remote_buf, (1140.0, 680.0), 0.35, 1.3, (1100.0, 640.0));
+    render_paw_impact_ticks_in_window(
+        &mut remote_buf, (1140.0, 680.0), 0.35, RENDER_SCALE, (1100.0, 640.0), Direction8::Right.angle_rad(),
+    );
     let remote_hit_pixels = count_box(&remote_buf, 30, 30, 65, 65);
     assert!(remote_hit_pixels > 12, "expected remote WorldHitForeground ticks, got {remote_hit_pixels} px");
 }
@@ -641,7 +658,7 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
     // P1-R3-03 & P2-R3-04: Exercises the EXACT shared production `OverlayLayoutEngine` used by `paw-app`
     // at native benchmark DPR = 2.0x across ALL 4 benchmark trajectories (30 warmup + 240 frames = 270/270 rendered),
     // comparing against an integer-aligned oversized reference surface with EXACT 0 clipped pixels outside the window,
-    // PLUS GPT-6.3's overlapping click-ripple regression `(390,300)` + `(450,300)` 100ms apart AND TargetDot MoveOnly precision!
+    // Also check overlapping click ripples and TargetDot positioning.
     const DPR: f64 = 2.0;
     const PAD_LOGICAL: u32 = 80;
     const PAD_PHYS: usize = (PAD_LOGICAL as usize) * 2;
@@ -689,22 +706,26 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
         }
     };
 
-    // 1. ALL 4 benchmark trajectories at 2.0x DPR: 30 warmup + 240 bench frames (100% rendered & zero-clipped!)
-    for &(tag, species_id, base_tier, pet_scale, stress_vfx) in &[
-        ("black_cat_default", "black-cat", 192u32, 1.0f64, false),
-        ("orange_tabby_default", "orange-tabby", 192u32, 1.0f64, false),
-        ("orange_tabby_vfx_stress", "orange-tabby", 192u32, 1.0f64, true),
-        ("orange_tabby_giant", "orange-tabby", 576u32, 2.5f64, false),
+    // Reference-window coverage at minimum, default, high-activity and maximum size.
+    let species = &BLACK_CAT;
+    for &(tag, base_tier, pet_scale, stress_vfx) in &[
+        ("black_cat_small", 192u32, 0.5, false),
+        ("black_cat_default", 192, 1.0, false),
+        ("black_cat_vfx_stress", 192, 1.0, true),
+        ("black_cat_giant", 576, 2.5, false),
     ] {
-        let species = resolve_species_str(species_id);
         let mut ctrl = PetController::new(cx0, cy0, 0x5041_5732);
         ctrl.update_settings(PetSettings {
-            species_id: species_id.to_string(),
             size: pet_scale,
             sound_enabled: false,
             ..PetSettings::default()
         });
-        let mut layout = OverlayLayoutEngine::new(cx0, cy0, base_tier, pet_scale);
+        let mut layout = OverlayLayoutEngine::new_with_render_scale(
+            cx0,
+            cy0,
+            base_tier,
+            pet_scale * RENDER_SCALE,
+        );
         let mut pet_buf = CpuFrameBuffer::new(base_tier, base_tier, DPR);
         let mut ref_buf = CpuFrameBuffer::new(base_tier + PAD_LOGICAL * 2, base_tier + PAD_LOGICAL * 2, DPR);
         let (rw, rh) = layout.ripple_surface_size();
@@ -714,7 +735,7 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
         ];
         let mut rip_ref = CpuFrameBuffer::new(rw + PAD_LOGICAL * 2, rh + PAD_LOGICAL * 2, DPR);
         let mut now_ms = 1000.0;
-        let max_render_scale = pet_scale * 1.3;
+        let max_render_scale = pet_scale * RENDER_SCALE;
 
         // Warmup (all 30 frames rendered & checked!)
         for w in 0..30usize {
@@ -722,8 +743,8 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
             ctrl.set_cursor_target(cx0 + ang.cos() * 140.0, cy0 + ang.sin() * 90.0, now_ms);
             now_ms += 8.3333;
             let pose = ctrl.step(1.0 / 120.0, now_ms, None);
-            let render_scale = ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = ctrl.y + 8.0 * render_scale;
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = ctrl.y;
             let plan = layout.plan_frame(
                 &pose, ctrl.facing_angle, species, ctrl.x, ground_world_y,
                 render_scale, max_render_scale, DPR, 1.0 / 120.0, true, false,
@@ -759,8 +780,8 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
             }
             now_ms += 8.3333;
             let pose = ctrl.step(1.0 / 120.0, now_ms, None);
-            let render_scale = ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = ctrl.y + 8.0 * render_scale;
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = ctrl.y;
             let plan = layout.plan_frame(
                 &pose, ctrl.facing_angle, species, ctrl.x, ground_world_y,
                 render_scale, max_render_scale, DPR, 1.0 / 120.0, true, false,
@@ -885,23 +906,37 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
         assert_eq!(checked_ref_frames, 240);
     }
 
-    // 2. P1-R5-01 EXACT nearby-ripple + active TargetDot regression:
-    //    Stationary 192px PetWindow centered at (420, 300), size 1.0 (scale 1.3), `show_pointer_dot = true`,
+    // Record one real contact, then replay its payload at controlled positions
+    // and intervals. A burst can be faster than the cat's paw animation.
+    let mut source = PetController::new(420.0, 300.0, 7);
+    source.on_mouse_down(0, 420.0, 300.0, 1000.0);
+    assert!(source.click_ripples.is_empty());
+    for frame in 1..=12 {
+        source.step(0.016, 1000.0 + frame as f64 * 16.0, None);
+    }
+    assert_eq!(source.click_ripples.len(), 1);
+    let contact = |x, started_at| ClickRipple {
+        x,
+        y: 300.0,
+        started_at,
+        ..source.click_ripples[0]
+    };
+
+    // 2. P1-R5-01 nearby-ripple + active TargetDot regression:
+    //    A 320px PetWindow fits both full-size ripples centered 20px either side of the pet.
     //    clicks at (400, 300) and (440, 300) -> BOTH ripples fit inside PetWindow and MUST be immutably owned
     //    by `PetWindow` (`local_ripples.count == 2`), using 0 background ripple slots while TargetDot stays active!
     {
-        let species = resolve_species(SpeciesId::OrangeTabby);
         let mut ctrl = PetController::new(420.0, 300.0, 7);
         ctrl.update_settings(PetSettings {
-            species_id: "orange-tabby".to_string(),
             size: 1.0,
             show_pointer_dot: true,
             sound_enabled: false,
             ..PetSettings::default()
         });
-        let mut layout = OverlayLayoutEngine::new(420.0, 300.0, 192, 1.0);
+        let mut layout = OverlayLayoutEngine::new(420.0, 300.0, 320, 1.0);
         let mut now_ms = 1000.0;
-        ctrl.on_mouse_down(0, 400.0, 300.0, now_ms);
+        ctrl.click_ripples.push(contact(400.0, now_ms));
         assert_eq!(ctrl.click_ripples.len(), 1);
         let mut both_local_with_dot_frames = 0usize;
         let mut pb = CpuFrameBuffer::new(192, 192, DPR);
@@ -913,14 +948,14 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
                 ctrl.on_scroll(120.0, now_ms);
             }
             if f == 12 {
-                ctrl.on_mouse_down(0, 440.0, 300.0, now_ms);
+                ctrl.click_ripples.push(contact(440.0, now_ms));
             }
             let pose = ctrl.step(1.0 / 120.0, now_ms, None);
-            let render_scale = ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = ctrl.y + 8.0 * render_scale;
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = ctrl.y;
             let plan = layout.plan_frame(
                 &pose, ctrl.facing_angle, species, ctrl.x, ground_world_y,
-                render_scale, 1.3, DPR, 1.0 / 120.0, true, false,
+                render_scale, RENDER_SCALE, DPR, 1.0 / 120.0, true, false,
                 &ctrl.click_ripples, ctrl.get_target_ripple(),
             );
 
@@ -968,7 +1003,6 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
     // 3. P1-R3-03 Defect A (Background WorldFx slots): 4 non-sharing far ripples outside PetWindow ->
     //    evicted ripples MUST stay tombstoned with ZERO migration AND ZERO same-slot resurrection!
     {
-        let species = resolve_species(SpeciesId::OrangeTabby);
         let pose = evaluate_clip_pose(ClipId::Idle, 0.15, species, &ClipEvalDynamics::default());
         // PetWindow at (700, 300); ripples around x=100..220 strictly outside PetWindow -> all use bg_slots!
         let mut layout = OverlayLayoutEngine::new(700.0, 300.0, 192, 1.0);
@@ -999,8 +1033,8 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
                 }
             }
             let plan = layout.plan_frame(
-                &pose, 0.0, species, 700.0, 300.0 + 8.0 * 1.3,
-                1.3, 1.3, DPR, 1.0 / 120.0, true, false,
+                &pose, 0.0, species, 700.0, 300.0,
+                RENDER_SCALE, RENDER_SCALE, DPR, 1.0 / 120.0, true, false,
                 &live_ripples, None,
             );
             assert_eq!(plan.local_ripples.count, 0, "Far ripples must use bg_slots");
@@ -1040,26 +1074,21 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
         assert!(evicted_seen.len() >= 2, "Expected >= 2 evicted far ripples tombstoned, got {}", evicted_seen.len());
     }
 
-    // 4. P2-R5-01 / P1-R3-03 Defect B: Mutant-killing Hover-shrink release regression!
-    //    Strictly monotonic warmup timestamps (1000..2264ms -> click 1 @ 2300ms), frame-11 scroll interruption
-    //    so click 2 spawns IMMEDIATELY on frame 12 while `render_scale ≈ 0.815` (BEFORE expanding to 1.3)!
-    //    Explicitly verifies on frame 12 that current-scale bounds WOULD fit in Slot 1 while lifetime-scale
-    //    bounds EXCEED Slot 1 (killing any current-scale mutant!), AND 0 clipped pixels through expansion to 1.3!
+    // P2-R5-01: at hover release the second contact fits in the first slot only
+    // at the current shrunken size. Its full-size lifetime bounds require a separate slot.
     {
-        let species = resolve_species(SpeciesId::OrangeTabby);
         let mut ctrl = PetController::new(410.0, 300.0, 7);
         ctrl.set_hover_shrink(true);
         // Strictly monotonic warmup timestamps ending at 2264ms
         for i in 0..80 {
             ctrl.step(0.016, 1000.0 + (i as f64) * 16.0, None);
         }
-        assert!(ctrl.get_effective_scale() * 1.3 < 0.78, "Expected settled hover-shrunk scale");
+        assert!(ctrl.get_effective_scale() < 0.60, "Expected settled hover-shrunk scale");
 
-        // Place PetWindow away from (390,300)/(430,300) when planning background ripple slots so BOTH ripples
-        // test background-slot sharing eligibility directly under the real controller's hover-shrink scale curve!
+        // The pet window is remote so these contacts must use background slots.
         let mut layout = OverlayLayoutEngine::new(120.0, 300.0, 192, 1.0);
         let t0 = 2300.0;
-        ctrl.on_mouse_down(0, 390.0, 300.0, t0);
+        ctrl.click_ripples.push(contact(380.0, t0));
         assert_eq!(ctrl.click_ripples.len(), 1);
         let mut verified_mutant_killer_on_frame12 = false;
         let mut hover_released_scale_seen = 0.0f64;
@@ -1071,15 +1100,15 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
                 ctrl.on_scroll(120.0, now_ms);
             }
             if f == 12 {
-                ctrl.on_mouse_down(0, 430.0, 300.0, now_ms);
+                ctrl.click_ripples.push(contact(440.0, now_ms));
                 ctrl.set_hover_shrink(false);
             }
             let pose = ctrl.step(1.0 / 120.0, now_ms, None);
-            let render_scale = ctrl.get_effective_scale() * 1.3;
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
             hover_released_scale_seen = hover_released_scale_seen.max(render_scale);
             let plan = layout.plan_frame(
-                &pose, ctrl.facing_angle, species, 120.0, 300.0 + 8.0 * render_scale,
-                render_scale, ctrl.settings.size * 1.3, DPR, 1.0 / 120.0, true, false,
+                &pose, ctrl.facing_angle, species, 120.0, 300.0,
+                render_scale, ctrl.settings.size * RENDER_SCALE, DPR, 1.0 / 120.0, true, false,
                 &ctrl.click_ripples, None,
             );
 
@@ -1091,11 +1120,11 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
                 }
             }
             if f == 12 {
-                assert_eq!(ctrl.click_ripples.len(), 2, "P2-R5-01 frame 12 must have BOTH ripples live immediately!");
+                assert_eq!(ctrl.click_ripples.len(), 2, "P2-R5-01 frame 12 must have both contacts active");
                 let s1_rect = slot1_rect_opt.expect("slot 1 rect from frame 0");
                 let rip2 = ctrl.click_ripples[1];
                 let cur_bounds = click_ripple_max_bounds(&rip2, render_scale);
-                let life_bounds = click_ripple_max_bounds(&rip2, ctrl.settings.size * 1.3);
+                let life_bounds = click_ripple_max_bounds(&rip2, ctrl.settings.size * RENDER_SCALE);
                 assert!(
                     s1_rect.contains_rect(cur_bounds, 0.0),
                     "P2-R5-01 mutant precondition failed: cur_bounds {:?} must fit in s1_rect {:?} at render_scale={render_scale:.4}",
@@ -1141,8 +1170,8 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
         }
         assert!(verified_mutant_killer_on_frame12, "Hover-release frame-12 mutant killer never executed!");
         assert!(
-            hover_released_scale_seen > 1.25,
-            "Expected hover release to expand render_scale near 1.3, saw {hover_released_scale_seen}"
+            hover_released_scale_seen > 0.97 * RENDER_SCALE,
+            "Expected hover release to expand render_scale near {RENDER_SCALE}, saw {hover_released_scale_seen}"
         );
     }
 
@@ -1153,18 +1182,16 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
     //    (both PetWindow & surviving local ripples!), (c) outrun local ripple is tombstoned — NEVER migrates
     //    to WorldFxBackground and NEVER resurrects even when pet sprints back toward (420,300)!
     {
-        let species = resolve_species(SpeciesId::OrangeTabby);
         let mut ctrl = PetController::new(420.0, 300.0, 7);
         ctrl.update_settings(PetSettings {
-            species_id: "orange-tabby".to_string(),
             size: 1.0,
             follow_speed: 2.5,
             sound_enabled: false,
             ..PetSettings::default()
         });
-        let mut layout = OverlayLayoutEngine::new(420.0, 300.0, 192, 1.0);
+        let mut layout = OverlayLayoutEngine::new(420.0, 300.0, 320, 1.0);
         let t0 = 1000.0;
-        ctrl.on_mouse_down(0, 420.0, 300.0, t0);
+        ctrl.click_ripples.push(contact(420.0, t0));
         assert_eq!(ctrl.click_ripples.len(), 1);
         let mut saw_local_at_start = false;
         let mut saw_tombstoned_while_alive = false;
@@ -1183,11 +1210,11 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
             };
             ctrl.set_cursor_target(tx, 300.0, now_ms);
             let pose = ctrl.step(1.0 / 120.0, now_ms, None);
-            let render_scale = ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = ctrl.y + 8.0 * render_scale;
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = ctrl.y;
             let plan = layout.plan_frame(
                 &pose, ctrl.facing_angle, species, ctrl.x, ground_world_y,
-                render_scale, 1.3, DPR, 1.0 / 120.0, true, false,
+                render_scale, RENDER_SCALE, DPR, 1.0 / 120.0, true, false,
                 &ctrl.click_ripples, None,
             );
             assert!(plan.pet_tier <= 576, "P1-R6-01 frame {f}: pet_tier {} exceeded 576!", plan.pet_tier);
@@ -1254,34 +1281,29 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
     //    Verifies local ripple capacity matches PetController's 16-ripple cap so >= 9 simultaneous
     //    nearby ripples stay immutably owned by PetWindow with 0 background ripple slots consumed!
     {
-        let species = resolve_species(SpeciesId::OrangeTabby);
         let mut ctrl = PetController::new(420.0, 300.0, 7);
         ctrl.update_settings(PetSettings {
-            species_id: "orange-tabby".to_string(),
             size: 1.0,
             show_pointer_dot: true,
             sound_enabled: false,
             ..PetSettings::default()
         });
-        let mut layout = OverlayLayoutEngine::new(420.0, 300.0, 192, 1.0);
+        let mut layout = OverlayLayoutEngine::new(420.0, 300.0, 320, 1.0);
         let t0 = 1000.0;
         let mut max_live_local = 0usize;
 
         for step_idx in 0..55usize {
             let now_ms = t0 + (step_idx as f64) * 10.0;
-            // Every 50ms: wheel-interrupt at -10ms so click spawns immediately at 0,50,100,...,400ms (9 clicks!)
-            if step_idx > 0 && step_idx % 5 == 4 && step_idx <= 44 {
-                ctrl.on_scroll(120.0, now_ms);
-            }
+            // Nine separate paw contacts at 50 ms intervals.
             if step_idx % 5 == 0 && step_idx <= 40 {
-                ctrl.on_mouse_down(0, 420.0, 300.0, now_ms);
+                ctrl.click_ripples.push(contact(420.0, now_ms));
             }
             let pose = ctrl.step(0.01, now_ms, None);
-            let render_scale = ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = ctrl.y + 8.0 * render_scale;
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = ctrl.y;
             let plan = layout.plan_frame(
                 &pose, ctrl.facing_angle, species, ctrl.x, ground_world_y,
-                render_scale, 1.3, DPR, 0.01, true, false,
+                render_scale, RENDER_SCALE, DPR, 0.01, true, false,
                 &ctrl.click_ripples, ctrl.get_target_ripple(),
             );
             let has_dot = plan.bg_slots.iter().any(|s| matches!(s, BgSlotPlan::TargetDot(_)));
@@ -1305,199 +1327,48 @@ fn production_benchmark_window_layout_has_zero_clipped_pixels_vs_oversized_refer
     }
 }
 
+
 #[test]
-fn render_full_56_pose_matrix_and_vocals_qa_sheets() {
+fn black_cat_walk_and_avatar_render_in_all_directions() {
     let mut renderer = StickerRenderer::new();
-    let dyn_default = ClipEvalDynamics::default();
-
-    // Sheet 1: Full 7 species × 8 directions = 56 poses matrix (P1-18!)
-    let cell = 152u32;
-    let dpr = 1.5f32;
-    let lw1 = 8 * cell;
-    let lh1 = 7 * cell;
-    let mut pix1 = Pixmap::new((lw1 as f32 * dpr) as u32, (lh1 as f32 * dpr) as u32).unwrap();
-    pix1.fill(Color::from_rgba8(236, 236, 232, 255));
-
-    for (row, sp) in SPECIES_LIST.iter().enumerate() {
-        for (col, dir) in Direction8::ALL.iter().enumerate() {
-            let cx = (col as f64 + 0.5) * (cell as f64);
-            let gy = (row as f64 + 0.66) * (cell as f64);
-            let pose = evaluate_clip_pose(ClipId::Walk, 0.22, sp, &dyn_default);
-            let opts = RenderPetOptions::new(&pose, dir.angle_rad(), sp, cx, gy, 1.42);
-            let res = renderer.render_to_pixmap(&mut pix1, dpr, &opts);
+    let cat = &BLACK_CAT;
+    let pose = evaluate_clip_pose(ClipId::Walk, 0.22, cat, &ClipEvalDynamics::default());
+    let mut pix = Pixmap::new(288, 288).unwrap();
+    for dir in Direction8::ALL {
+        let mut opts = RenderPetOptions::new(&pose, dir.angle_rad(), cat, 96.0, 123.0, RENDER_SCALE);
+        for head_only in [false, true] {
+            opts.head_only = head_only;
+            pix.data_mut().fill(0);
+            let result = renderer.render_to_pixmap(&mut pix, 1.5, &opts);
             assert!(
-                res.tight_bounds.width > 24.0 && res.tight_bounds.height > 24.0,
-                "empty bounds for {}:{}",
-                sp.id.as_str(),
-                dir.as_str()
+                result.tight_bounds.width > 24.0 && result.tight_bounds.height > 24.0,
+                "empty bounds for {dir:?} head_only={head_only}"
             );
+            assert!(pix.pixels().iter().any(|pixel| pixel.alpha() == 255));
         }
     }
-    let png1 = pix1.encode_png().expect("encode 7x8 matrix PNG");
-    assert!(png1.len() > 80_000, "7x8 matrix PNG unexpectedly small: {}", png1.len());
+}
 
-    // Sheet 2: All 6 vocal labels (`MEOW!/WOOF!/ARF!/YAP!/PEEP!/THUMP!`), active impacts, custom colors,
-    // VFX, show_bones, yarn ball reused, click ripples & target dot (4 rows × 6 cols = 24 cells)!
-    let cell2 = 168u32;
-    let dpr2 = 2.0f32;
-    let mut pix2 = Pixmap::new((6 * cell2) * 2, (4 * cell2) * 2).unwrap();
-    pix2.fill(Color::from_rgba8(236, 236, 232, 255));
-    let c2 = |col: u32, row: u32| -> (f64, f64) {
-        ((col as f64 + 0.5) * (cell2 as f64), (row as f64 + 0.68) * (cell2 as f64))
+#[test]
+fn black_cat_color_and_skeleton_overrides_change_pixels() {
+    let cat = &BLACK_CAT;
+    let pose = evaluate_clip_pose(ClipId::Idle, 0.15, cat, &ClipEvalDynamics::default());
+    let opts = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), cat, 96.0, 118.0, RENDER_SCALE);
+    let mut renderer = StickerRenderer::new();
+    let mut render = |options: &RenderPetOptions<'_>| {
+        let mut pix = Pixmap::new(384, 384).unwrap();
+        renderer.render_to_pixmap(&mut pix, 2.0, options);
+        pix.take()
     };
-
-    // Row 0: ALL 6 unique vocal labels loud (`MEOW!`, `WOOF!`, `ARF!`, `YAP!`, `PEEP!`, `THUMP!`)!
-    let vocal_species = [
-        SpeciesId::OrangeTabby,   // MEOW!
-        SpeciesId::BrownDog,      // WOOF!
-        SpeciesId::PugDog,        // ARF!
-        SpeciesId::Dachshund,     // YAP!
-        SpeciesId::GoldenHamster, // PEEP!
-        SpeciesId::GreyRabbit,    // THUMP!
-    ];
-    let mut loud_dyn = ClipEvalDynamics::default();
-    loud_dyn.loud_vocal = Some(true);
-    for (col, sid) in vocal_species.iter().enumerate() {
-        let sp = resolve_species(*sid);
-        let pose = evaluate_clip_pose(ClipId::Meow, 0.50, sp, &loud_dyn);
-        let (cx, gy) = c2(col as u32, 0);
-        let opts = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), sp, cx, gy, 1.45);
-        renderer.render_to_pixmap(&mut pix2, dpr2, &opts);
-    }
-
-    // Row 1: Active paw impacts & core VFX!
-    let orange = resolve_species(SpeciesId::OrangeTabby);
-    let dach = resolve_species(SpeciesId::Dachshund);
-    let row1: [(&paw_core::species::SpeciesProfile, ClipId, f64, Direction8); 6] = [
-        (orange, ClipId::BothPaws, 0.52, Direction8::DownRight), // ACTIVE both-paws impact!
-        (dach, ClipId::RightPaw, 0.80, Direction8::UpRight),     // P1-08 dachshund right-paw impact!
-        (orange, ClipId::PurrAndTurn, 0.52, Direction8::DownRight),
-        (orange, ClipId::SpinAndFall, 0.70, Direction8::DownRight),
-        (orange, ClipId::Sleep, 0.35, Direction8::DownRight),
-        (orange, ClipId::Loading, 0.30, Direction8::Down),
-    ];
-    for (col, &(sp, clip, phase, dir)) in row1.iter().enumerate() {
-        let pose = evaluate_clip_pose(clip, phase, sp, &dyn_default);
-        let (cx, gy) = c2(col as u32, 1);
-        let opts = RenderPetOptions::new(&pose, dir.angle_rad(), sp, cx, gy, 1.42);
-        renderer.render_to_pixmap(&mut pix2, dpr2, &opts);
-    }
-
-    // Row 2: Stretch, Roll, Black Cat Meow, Custom `#f008` coat, Custom `#7B8394` coat, Show Bones!
-    let black = resolve_species(SpeciesId::BlackCat);
-    let (cx, gy) = c2(0, 2);
-    let p_str = evaluate_clip_pose(ClipId::Stretch, 0.42, orange, &dyn_default);
-    renderer.render_to_pixmap(&mut pix2, dpr2, &RenderPetOptions::new(&p_str, Direction8::Right.angle_rad(), orange, cx, gy, 1.42));
-
-    let (cx, gy) = c2(1, 2);
-    let p_roll = evaluate_clip_pose(ClipId::Roll, 0.48, orange, &dyn_default);
-    renderer.render_to_pixmap(&mut pix2, dpr2, &RenderPetOptions::new(&p_roll, Direction8::Right.angle_rad(), orange, cx, gy, 1.42));
-
-    let (cx, gy) = c2(2, 2);
-    let p_bm = evaluate_clip_pose(ClipId::Meow, 0.50, black, &loud_dyn);
-    renderer.render_to_pixmap(&mut pix2, dpr2, &RenderPetOptions::new(&p_bm, Direction8::DownRight.angle_rad(), black, cx, gy, 1.42));
-
-    let (cx, gy) = c2(3, 2);
-    let p_idle = evaluate_clip_pose(ClipId::Idle, 0.15, black, &dyn_default);
-    let mut o_c1 = RenderPetOptions::new(&p_idle, Direction8::DownRight.angle_rad(), black, cx, gy, 1.42);
-    o_c1.custom_primary_color = Some("#f008");
-    renderer.render_to_pixmap(&mut pix2, dpr2, &o_c1);
-
-    let (cx, gy) = c2(4, 2);
-    let mut o_c2 = RenderPetOptions::new(&p_idle, Direction8::DownRight.angle_rad(), orange, cx, gy, 1.42);
-    o_c2.custom_primary_color = Some("#7B8394");
-    o_c2.custom_eye_color = Some("#6EE7B7");
-    renderer.render_to_pixmap(&mut pix2, dpr2, &o_c2);
-
-    let (cx, gy) = c2(5, 2);
-    let p_bw = evaluate_clip_pose(ClipId::Walk, 0.30, black, &dyn_default);
-    let mut o_bones = RenderPetOptions::new(&p_bw, Direction8::DownRight.angle_rad(), black, cx, gy, 1.42);
-    o_bones.show_bones = true;
-    renderer.render_to_pixmap(&mut pix2, dpr2, &o_bones);
-
-    // Row 3: Head-only avatars (Black Cat, Orange Tabby, Rabbit), Yarn ball (reused mask), Click Ripples + Target Dot, Rebased WorldHit!
-    for (col, sid) in [SpeciesId::BlackCat, SpeciesId::OrangeTabby, SpeciesId::GreyRabbit].iter().enumerate() {
-        let sp = resolve_species(*sid);
-        let p = evaluate_clip_pose(ClipId::Idle, 0.15, sp, &dyn_default);
-        let (cx, gy) = c2(col as u32, 3);
-        let mut o = RenderPetOptions::new(&p, Direction8::Down.angle_rad(), sp, cx, gy - 18.0, 1.6);
-        o.head_only = true;
-        renderer.render_to_pixmap(&mut pix2, dpr2, &o);
-    }
-    {
-        let (cx, gy) = c2(3, 3);
-        let mut yarn = YarnBallPhysics::new(cx, gy - 16.0);
-        yarn.apply_roll_delta(18.0, -9.0);
-        renderer.render_yarn_ball_reused(&mut pix2, dpr2, &yarn, 0.0, 0.0, 1.35);
-    }
-    {
-        // Draw click ripples & target dot into a small buffer and composite onto sheet cell (4, 3)
-        let mut fx_buf = CpuFrameBuffer::new(cell2, cell2, dpr2 as f64);
-        fx_buf.clear_transparent();
-        let ripples = [
-            ClickRipple {
-                x: cell2 as f64 * 0.5,
-                y: cell2 as f64 * 0.62,
-                started_at: 1000.0,
-                duration: 0.44,
-                scale_mult: 1.0,
-            },
-            ClickRipple {
-                x: cell2 as f64 * 0.5,
-                y: cell2 as f64 * 0.62,
-                started_at: 1120.0,
-                duration: 0.44,
-                scale_mult: 1.35,
-            },
-        ];
-        render_click_ripples(&mut fx_buf, &ripples, 1200.0, 1.3, 0.0, 0.0);
-        render_target_ripple(
-            &mut fx_buf,
-            TargetRipple {
-                x: cell2 as f64 * 0.5,
-                y: cell2 as f64 * 0.34,
-                alpha: 0.9,
-            },
-            0.0,
-            0.0,
-        );
-        pix2.draw_pixmap(
-            (4 * cell2 * 2) as i32,
-            (3 * cell2 * 2) as i32,
-            fx_buf.pixmap_mut().as_ref(),
-            &tiny_skia::PixmapPaint::default(),
-            tiny_skia::Transform::identity(),
-            None,
-        );
-    }
-    {
-        let (cx, gy) = c2(5, 3);
-        let mut wh_pose = evaluate_clip_pose(ClipId::LeftPaw, 0.50, orange, &dyn_default);
-        wh_pose.vfx.paw_impact = Some(PawImpactVfx {
-            side: PawSide::Left,
-            progress: 0.32,
-            world_hit: Some((cx + 22.0, gy - 4.0)),
-        });
-        let o = RenderPetOptions::new(&wh_pose, Direction8::Right.angle_rad(), orange, cx - 10.0, gy, 1.38);
-        renderer.render_to_pixmap(&mut pix2, dpr2, &o);
-    }
-
-    let png2 = pix2.encode_png().expect("encode vocals/actions QA PNG");
-    assert!(png2.len() > 60_000, "vocals QA PNG unexpectedly small: {}", png2.len());
-
-    if std::env::var("PAW_WRITE_QA_SHEETS").ok().as_deref() == Some("1") {
-        let dir = repo_qa_dir();
-        std::fs::create_dir_all(&dir).expect("create docs/qa");
-        let p1 = dir.join("m3_matrix_7x8.png");
-        let p2 = dir.join("m3_vocals_actions_qa.png");
-        std::fs::write(&p1, &png1).expect("write m3_matrix_7x8.png");
-        std::fs::write(&p2, &png2).expect("write m3_vocals_actions_qa.png");
-        eprintln!(
-            "[M3 paw-render] wrote committed QA sheets: {} ({} bytes), {} ({} bytes)",
-            p1.display(),
-            png1.len(),
-            p2.display(),
-            png2.len()
-        );
-    }
+    let untouched = render(&opts);
+    let mut custom = opts.clone();
+    custom.custom_primary_color = Some("#f008");
+    assert!(render(&custom) != untouched, "custom fur color must affect the coat");
+    custom.custom_primary_color = Some("#7B8394");
+    let coat = render(&custom);
+    custom.custom_eye_color = Some("#6EE7B7");
+    assert!(render(&custom) != coat, "custom eye color must affect the ring");
+    let mut bones = opts.clone();
+    bones.show_bones = true;
+    assert!(render(&bones) != untouched, "skeleton overlay must be visible");
 }

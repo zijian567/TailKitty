@@ -7,20 +7,22 @@
 //! - **P1-12 (Full RFC F4 U2 contract)**:
 //!   - Embedded Common Controls v6 + PerMonitorV2 manifest (`build.rs` + `pawcursor.manifest`)
 //!   - Full dynamic `WM_DPICHANGED` layout + DPI-scaled `HFONT` reflow across ALL controls & labels
-//!   - `tiny-skia` rendered 3-tone swatch `HBITMAP`s (`BS_BITMAP` + `BM_SETIMAGE`) WITH full
+//!   - `tiny-skia` rendered coat and eye swatch `HBITMAP`s (`BS_BITMAP` + `BM_SETIMAGE`) WITH full
 //!     bilingual accessible control names (`SetWindowTextW`) & keyboard `WS_TABSTOP` + `IsDialogMessageW`
 //!   - Complete ZH/EN bilingual localization of window title, ALL labels, buttons, checkboxes,
-//!     swatches, AND `COMBOBOX` 7-species items
+//!     and color swatches
 //!   - Opaque `GetSysColor(COLOR_WINDOW)` compositing of premultiplied `tiny-skia` preview pixels
 //!     before `StretchDIBits(SRCCOPY)` (zero alpha edge artifacts)
 //!   - ZERO undocumented `UxTheme` APIs.
 
 use crate::prefs_shared::{
-    apply_prefs_delta, compute_fitted_swatch_bitmap_px, compute_workarea_window_fit,
-    render_prefs_pet_preview, render_swatch_tile, species_index_for, PrefsDelta, PrefsEvent,
-    StampedPrefsEvent, WorkAreaFit, COAT_SWATCHES, PREFS_HEIGHT_LOGICAL, PREFS_WIDTH_LOGICAL,
-    PREVIEW_SIZE_LOGICAL, SPECIES_UI_LIST, SWATCH_SIZE_LOGICAL,
+    apply_prefs_delta, coat_swatches, compute_fitted_swatch_bitmap_px, compute_workarea_window_fit,
+    render_prefs_pet_preview, render_swatch_tile, sound_group_titles, PrefsDelta, PrefsEvent,
+    SoundLabel, SoundPreview, SoundSample, StampedPrefsEvent, WorkAreaFit, COAT_SWATCHES,
+    PREFS_HEIGHT_LOGICAL, PREFS_WIDTH_LOGICAL, PREVIEW_SIZE_LOGICAL, SWATCH_SIZE_LOGICAL,
 };
+use paw_core::controller::SoundGroup;
+use paw_core::species::SPECIES;
 use paw_core::types::PetSettings;
 use paw_render::sticker::StickerRenderer;
 use paw_render::CpuFrameBuffer;
@@ -44,21 +46,21 @@ use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
     TBM_SETPOS, TBM_SETRANGE, TRACKBAR_CLASSW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, MoveWindow, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     SystemParametersInfoW, BM_GETCHECK, BM_SETCHECK, BM_SETIMAGE, BN_CLICKED, BS_AUTOCHECKBOX,
-    BS_BITMAP, BS_PUSHBUTTON, CBN_SELCHANGE, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
-    CB_SETCURSEL, CBS_DROPDOWNLIST, GWLP_USERDATA, HMENU, IMAGE_BITMAP, NONCLIENTMETRICSW,
+    BS_AUTORADIOBUTTON, BS_BITMAP, BS_PUSHBUTTON, BS_PUSHLIKE, GWLP_USERDATA, HMENU, IMAGE_BITMAP,
+    NONCLIENTMETRICSW,
     SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WINDOW_STYLE,
     WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WM_USER,
-    WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WNDCLASSW, WS_CAPTION, WS_CHILD, WS_GROUP, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 const TBM_GETPOS: u32 = WM_USER;
 
-const ID_SPECIES: isize = 1001;
 const ID_SIZE: isize = 1002;
 const ID_SOUND_CHECK: isize = 1003;
 const ID_VOLUME: isize = 1004;
@@ -67,9 +69,18 @@ const ID_SPEED: isize = 1006;
 const ID_DIST: isize = 1007;
 const ID_SLEEP: isize = 1008;
 const ID_DOT_CHECK: isize = 1009;
-const ID_LANG_BTN: isize = 1010;
-const ID_MEOW_BTN: isize = 1011;
+const ID_LANG_ZH: isize = 1010;
 const ID_RESET_BTN: isize = 1012;
+const ID_INTERACTION_SOUND: isize = 1013;
+const ID_CHARACTER_SOUND: isize = 1014;
+const ID_LANG_EN: isize = 1015;
+const ID_INTERACTION_VOLUME: isize = 1016;
+const ID_CHARACTER_VOLUME: isize = 1017;
+const ID_SAMPLE_BASE: isize = 1020;
+const ID_SAMPLE_CHECK_BASE: isize = 1030;
+const ID_SAMPLE_VOLUME_BASE: isize = 1040;
+const SAMPLE_COUNT: usize = SoundSample::ALL.len();
+const ID_SPECIES_BASE: isize = 1050;
 const ID_SWATCH_BASE: isize = 1100;
 
 /// Queries Windows accessibility message-font scale factor, exact DPI-aware non-client frame
@@ -181,8 +192,16 @@ struct LogicalChild {
     h: f64,
 }
 
+#[derive(Clone, Copy)]
+struct SoundControls {
+    toggle: HWND,
+    play: HWND,
+    volume: HWND,
+}
+
 struct WinPrefsInner {
     settings: PetSettings,
+    preview: SoundPreview,
     events: VecDeque<StampedPrefsEvent>,
     closed: bool,
     dpi: u32,
@@ -196,14 +215,17 @@ struct WinPrefsInner {
     preview_phase: f64,
 
     // All control & label handles for complete localization & DPI reflow!
-    lbl_species: HWND,
-    ctrl_species: HWND,
     lbl_swatch: HWND,
     ctrl_swatches: [HWND; COAT_SWATCHES.len()],
     lbl_size: HWND,
     ctrl_size: HWND,
     ctrl_sound: HWND,
-    ctrl_meow: HWND,
+    ctrl_interaction_sound: HWND,
+    ctrl_character_sound: HWND,
+    ctrl_interaction_volume: HWND,
+    ctrl_character_volume: HWND,
+    lbl_preview_hint: HWND,
+    ctrl_samples: [SoundControls; SAMPLE_COUNT],
     lbl_volume: HWND,
     ctrl_volume: HWND,
     ctrl_paused: HWND,
@@ -215,12 +237,43 @@ struct WinPrefsInner {
     lbl_sleep: HWND,
     ctrl_sleep: HWND,
     ctrl_dot: HWND,
-    ctrl_lang: HWND,
+    ctrl_lang_zh: HWND,
+    ctrl_lang_en: HWND,
+    ctrl_species: [HWND; SPECIES.len()],
     ctrl_reset: HWND,
     layout_items: Vec<LogicalChild>,
 }
 
 impl WinPrefsInner {
+    fn apply_slider_delta(&mut self, delta: &PrefsDelta) {
+        let volume = |settings: &PetSettings| match delta {
+            PrefsDelta::SetVolume(_) => Some(settings.volume),
+            PrefsDelta::SetInteractionVolume(_) => Some(settings.interaction_volume),
+            PrefsDelta::SetCharacterVolume(_) => Some(settings.character_volume),
+            PrefsDelta::SetSoundItemVolume(sample, _) => Some(settings.sound(*sample).volume),
+            _ => None,
+        };
+        let previous = volume(&self.settings);
+        apply_prefs_delta(&mut self.settings, delta.clone());
+
+        // Thumb tracking and release can report the same position. Compare the
+        // applied values so only a real volume change plays another sample.
+        if previous == volume(&self.settings) {
+            return;
+        }
+        let group = match delta {
+            PrefsDelta::SetVolume(_) => None,
+            PrefsDelta::SetInteractionVolume(_) => Some(SoundGroup::Interaction),
+            PrefsDelta::SetCharacterVolume(_) => Some(SoundGroup::Character),
+            PrefsDelta::SetSoundItemVolume(sample, _) => {
+                self.preview.play_item(&self.settings, *sample);
+                return;
+            }
+            _ => return,
+        };
+        self.preview.play(&self.settings, group);
+    }
+
     fn destroy_gdi_resources(&mut self) {
         unsafe {
             if !self.font.is_invalid() {
@@ -269,7 +322,7 @@ impl WinPrefsInner {
         }
     }
 
-    /// Renders `tiny-skia` 3-tone swatch `HBITMAP`s composited over `COLOR_BTNFACE` (P1-12!).
+    /// Renders `tiny-skia` coat and eye swatch `HBITMAP`s composited over `COLOR_BTNFACE` (P1-12!).
     /// Returns `(new_pairs, old_bitmaps)` so callers install the new `HBITMAP`s via `BM_SETIMAGE`
     /// BEFORE calling `DeleteObject` on the replaced bitmaps (`P2-R2-01` — zero invalid-handle repaint!).
     fn rebuild_swatch_bitmaps(
@@ -290,10 +343,8 @@ impl WinPrefsInner {
 
         let mut pairs = [(HWND::default(), HBITMAP::default()); COAT_SWATCHES.len()];
         let mut old_bitmaps = [HBITMAP::default(); COAT_SWATCHES.len()];
-        for (i, preset) in COAT_SWATCHES.iter().enumerate() {
-            let selected = self.settings.custom_primary_color.as_deref() == preset.primary
-                && self.settings.custom_secondary_color.as_deref() == preset.secondary
-                && self.settings.custom_eye_color.as_deref() == preset.eye;
+        for (i, preset) in coat_swatches(&self.settings).iter().enumerate() {
+            let selected = preset.matches(&self.settings);
             render_swatch_tile(&mut self.swatch_buf, *preset, selected);
             let pw = self.swatch_buf.physical_width() as i32;
             let ph = self.swatch_buf.physical_height() as i32;
@@ -343,60 +394,67 @@ impl WinPrefsInner {
     }
 }
 
+struct SoundUiState {
+    controls: SoundControls,
+    checked: bool,
+    percent: isize,
+    can_preview: bool,
+}
+
 /// Snapshot of UI updates applied strictly OUTSIDE any `RefCell` borrow so synchronous Win32
 /// messages (`WM_SETTEXT`, `WM_SETFONT`, `WM_SIZE`) can NEVER alias `WinPrefsInner` (P0-01!).
 struct UiSyncPlan {
     title: String,
     texts: Vec<(HWND, String)>,
-    species_items: Vec<String>,
-    species_ctrl: HWND,
-    species_idx: usize,
     swatches: [(HWND, HBITMAP); COAT_SWATCHES.len()],
     old_swatch_bitmaps: [HBITMAP; COAT_SWATCHES.len()],
-    checks: [(HWND, bool); 3],
-    tracks: [(HWND, isize); 5],
+    sounds: [SoundUiState; SAMPLE_COUNT],
+    species_checks: [(HWND, bool); SPECIES.len()],
+    checks: [(HWND, bool); 7],
+    tracks: [(HWND, isize); 7],
 }
 
 fn build_ui_sync_plan(st: &mut WinPrefsInner) -> UiSyncPlan {
     let (swatches, old_swatch_bitmaps) = st.rebuild_swatch_bitmaps();
     let s = &st.settings;
     let zh = s.language == "zh";
-    let title = if zh {
-        "PawCursor 偏好设置".to_string()
-    } else {
-        "PawCursor Preferences".to_string()
-    };
+    let title = crate::prefs_shared::preferences_title(zh).to_owned();
+    let [interaction_title, character_title] = sound_group_titles(s);
     let mut texts = vec![
-        (st.lbl_species, if zh { "① 选择宠物物种" } else { "1. Pet Species" }.to_string()),
-        (st.lbl_swatch, if zh { "② 毛色与眼色色板" } else { "2. Coat & Eye Swatches" }.to_string()),
+        (st.lbl_swatch, if zh { "① 毛色与眼圈" } else { "1. Coat & Eye Colors" }.to_string()),
         (
             st.lbl_size,
             if zh {
-                format!("③ 体型大小：{:.2}x", s.size)
+                format!("② 体型大小：{:.2}x", s.size)
             } else {
-                format!("3. Pet Size: {:.2}x", s.size)
+                format!("2. Pet Size: {:.2}x", s.size)
             },
         ),
-        (st.ctrl_sound, if zh { "④ 开启离线音效" } else { "4. Enable Offline Sound" }.to_string()),
-        (st.ctrl_meow, if zh { "试听叫声" } else { "Test Meow" }.to_string()),
+        (st.ctrl_sound, if zh { "③ 声音总开关" } else { "3. Enable sounds" }.to_string()),
+        (
+            st.lbl_preview_hint,
+            if zh { "试听不改变开关" } else { "Preview keeps your settings" }.to_string(),
+        ),
+        (st.ctrl_interaction_sound, interaction_title),
+        (st.ctrl_character_sound, character_title),
         (
             st.lbl_volume,
             if zh {
-                format!("音量：{}%", (s.volume * 100.0).round() as u32)
+                format!("总音量：{}%", (s.volume * 100.0).round() as u32)
             } else {
-                format!("Volume: {}%", (s.volume * 100.0).round() as u32)
+                format!("Master volume: {}%", (s.volume * 100.0).round() as u32)
             },
         ),
         (
             st.ctrl_paused,
             if zh {
-                "⑤ 暂停桌面宠物（0 Hz 休眠）"
+                "④ 暂停桌面宠物（0 Hz 休眠）"
             } else {
-                "5. Pause Desktop Pet (0 Hz)"
+                "4. Pause Desktop Pet (0 Hz)"
             }
             .to_string(),
         ),
-        (st.lbl_behavior, if zh { "⑥ 行为微调" } else { "6. Behavior Tuning" }.to_string()),
+        (st.lbl_behavior, if zh { "⑤ 行为微调" } else { "5. Behavior Tuning" }.to_string()),
         (
             st.lbl_speed,
             if zh {
@@ -425,37 +483,57 @@ fn build_ui_sync_plan(st: &mut WinPrefsInner) -> UiSyncPlan {
             st.ctrl_dot,
             if zh { "显示指针目标环" } else { "Show Pointer Target Dot" }.to_string(),
         ),
-        (st.ctrl_lang, if zh { "EN" } else { "中文" }.to_string()),
         (st.ctrl_reset, if zh { "恢复默认" } else { "Reset Defaults" }.to_string()),
     ];
+    let active_id = s.species().id;
+    let species_checks = std::array::from_fn(|index| {
+        let profile = SPECIES[index];
+        let radio = st.ctrl_species[index];
+        texts.push((radio, profile.label(zh).to_owned()));
+        (radio, active_id == profile.id)
+    });
     // Full accessible names on every swatch button (read by Windows Narrator / UIA, P1-12!)
-    for (i, preset) in COAT_SWATCHES.iter().enumerate() {
+    for (i, preset) in coat_swatches(s).iter().enumerate() {
         texts.push((
             st.ctrl_swatches[i],
             if zh { preset.name_zh } else { preset.name_en }.to_string(),
         ));
     }
-    let species_items: Vec<String> = SPECIES_UI_LIST
-        .iter()
-        .map(|(_, en, z)| if zh { (*z).to_string() } else { (*en).to_string() })
-        .collect();
-
+    let sounds = std::array::from_fn(|index| {
+        let sample = SoundSample::ALL[index];
+        let controls = st.ctrl_samples[index];
+        let item = s.sound(sample);
+        let percent = (item.volume * 100.0).round() as isize;
+        texts.push((controls.toggle, format!("{} {percent}%", sample.label(zh))));
+        texts.push((controls.play, if zh { "试听" } else { "Play" }.to_owned()));
+        SoundUiState {
+            controls,
+            checked: item.enabled,
+            percent,
+            can_preview: SoundPreview::can_preview(s, sample),
+        }
+    });
     UiSyncPlan {
         title,
         texts,
-        species_items,
-        species_ctrl: st.ctrl_species,
-        species_idx: species_index_for(&s.species_id),
         swatches,
         old_swatch_bitmaps,
+        sounds,
+        species_checks,
         checks: [
+            (st.ctrl_lang_zh, zh),
+            (st.ctrl_lang_en, !zh),
             (st.ctrl_sound, s.sound_enabled),
+            (st.ctrl_interaction_sound, s.interaction_sound_enabled),
+            (st.ctrl_character_sound, s.character_sound_enabled),
             (st.ctrl_paused, s.paused),
             (st.ctrl_dot, s.show_pointer_dot),
         ],
         tracks: [
             (st.ctrl_size, (s.size * 100.0).round() as isize),
             (st.ctrl_volume, (s.volume * 100.0).round() as isize),
+            (st.ctrl_interaction_volume, (s.interaction_volume * 100.0).round() as isize),
+            (st.ctrl_character_volume, (s.character_volume * 100.0).round() as isize),
             (st.ctrl_speed, (s.follow_speed * 100.0).round() as isize),
             (st.ctrl_dist, s.follow_distance.round() as isize),
             (st.ctrl_sleep, (s.idle_sleep_seconds * 10.0).round() as isize),
@@ -472,22 +550,6 @@ fn apply_ui_sync_plan(hwnd: HWND, plan: &UiSyncPlan) {
             let tw = to_wide(txt);
             let _ = SetWindowTextW(*h, PCWSTR(tw.as_ptr()));
         }
-        let _ = SendMessageW(plan.species_ctrl, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
-        for item in &plan.species_items {
-            let iw = to_wide(item);
-            let _ = SendMessageW(
-                plan.species_ctrl,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(iw.as_ptr() as isize)),
-            );
-        }
-        let _ = SendMessageW(
-            plan.species_ctrl,
-            CB_SETCURSEL,
-            Some(WPARAM(plan.species_idx)),
-            Some(LPARAM(0)),
-        );
         for &(sh, bmp) in &plan.swatches {
             if !bmp.is_invalid() {
                 let _ = SendMessageW(
@@ -504,7 +566,11 @@ fn apply_ui_sync_plan(hwnd: HWND, plan: &UiSyncPlan) {
                 let _ = DeleteObject(HGDIOBJ(old_bmp.0));
             }
         }
-        for &(ch, checked) in &plan.checks {
+        for sound in &plan.sounds {
+            let _ = EnableWindow(sound.controls.play, sound.can_preview);
+        }
+        let item_checks = plan.sounds.iter().map(|s| (s.controls.toggle, s.checked));
+        for (ch, checked) in plan.checks.into_iter().chain(plan.species_checks).chain(item_checks) {
             let _ = SendMessageW(
                 ch,
                 BM_SETCHECK,
@@ -512,7 +578,8 @@ fn apply_ui_sync_plan(hwnd: HWND, plan: &UiSyncPlan) {
                 Some(LPARAM(0)),
             );
         }
-        for &(th, pos) in &plan.tracks {
+        let item_tracks = plan.sounds.iter().map(|s| (s.controls.volume, s.percent));
+        for (th, pos) in plan.tracks.into_iter().chain(item_tracks) {
             let _ = SendMessageW(th, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(pos)));
         }
     }
@@ -529,7 +596,11 @@ fn relayout_for_dpi(
     let (fit, _wa) = query_windows_workarea_fit(dpi, Some(hwnd), anchor_rect);
     let text_scale = fit.text_scale;
     let horiz_scale = fit.horiz_scale;
-    let font_height = -((14.0 * scale * text_scale).round() as i32);
+    // The native checkbox glyph keeps its DPI size when the work area is
+    // narrower than the dialog. Reserve space for it beside a full percentage.
+    let font_width_limit = if horiz_scale < 1.0 { horiz_scale } else { 1.10 * horiz_scale };
+    let font_scale = text_scale.min(font_width_limit);
+    let font_height = -((14.0 * scale * font_scale).round() as i32);
     let face_w = to_wide("Segoe UI");
     let new_font = unsafe {
         CreateFontW(
@@ -620,14 +691,18 @@ unsafe extern "system" fn prefs_wnd_proc(
         // mark closed, and reclaim the Rc owned by GWLP_USERDATA!
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         let state_rc = Rc::from_raw(ptr);
-        {
+        let preview = {
             let mut st = state_rc.borrow_mut();
             st.destroy_gdi_resources();
             if !st.closed {
                 st.closed = true;
                 st.events.push_back(StampedPrefsEvent::now(PrefsEvent::Closed));
             }
-        }
+            std::mem::take(&mut st.preview)
+        };
+        // The window owns its child controls. Release the audio callback too,
+        // outside the borrow, even if the runtime still holds the closed window.
+        drop(preview);
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
 
@@ -720,6 +795,9 @@ unsafe extern "system" fn prefs_wnd_proc(
         }
         WM_HSCROLL => {
             let ctrl = HWND(lparam.0 as *mut c_void);
+            if ctrl.is_invalid() {
+                return LRESULT(0);
+            }
             // Query trackbar position BEFORE borrowing RefCell!
             let pos = SendMessageW(ctrl, TBM_GETPOS, Some(WPARAM(0)), Some(LPARAM(0))).0;
             let sync_plan = {
@@ -728,6 +806,12 @@ unsafe extern "system" fn prefs_wnd_proc(
                     Some(PrefsDelta::SetSize((pos as f64) / 100.0))
                 } else if ctrl == st.ctrl_volume {
                     Some(PrefsDelta::SetVolume((pos as f64) / 100.0))
+                } else if ctrl == st.ctrl_interaction_volume {
+                    Some(PrefsDelta::SetInteractionVolume((pos as f64) / 100.0))
+                } else if ctrl == st.ctrl_character_volume {
+                    Some(PrefsDelta::SetCharacterVolume((pos as f64) / 100.0))
+                } else if let Some(index) = st.ctrl_samples.iter().position(|row| row.volume == ctrl) {
+                    Some(PrefsDelta::SetSoundItemVolume(SoundSample::ALL[index], pos as f64 / 100.0))
                 } else if ctrl == st.ctrl_speed {
                     Some(PrefsDelta::SetFollowSpeed((pos as f64) / 100.0))
                 } else if ctrl == st.ctrl_dist {
@@ -738,7 +822,7 @@ unsafe extern "system" fn prefs_wnd_proc(
                     None
                 };
                 if let Some(d) = delta {
-                    apply_prefs_delta(&mut st.settings, d.clone());
+                    st.apply_slider_delta(&d);
                     st.rerender_preview();
                     st.events
                         .push_back(StampedPrefsEvent::now(PrefsEvent::Delta(d)));
@@ -756,77 +840,54 @@ unsafe extern "system" fn prefs_wnd_proc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as isize;
             let notify_code = ((wparam.0 >> 16) & 0xFFFF) as u32;
-            // P2-R2-02: Filter COMBOBOX notifications strictly to CBN_SELCHANGE and button/checkbox
-            // notifications to BN_CLICKED so focus/dropdown messages never emit spurious snapshots!
-            if id == ID_SPECIES && notify_code != CBN_SELCHANGE {
+            // Only button and checkbox clicks should update settings.
+            if notify_code != BN_CLICKED {
                 return LRESULT(0);
             }
-            if id != ID_SPECIES && notify_code != BN_CLICKED {
-                return LRESULT(0);
-            }
-            // Read Win32 control values strictly BEFORE borrowing RefCell!
-            let (h_species, h_sound, h_paused, h_dot) = {
+            // Copy the handle first: synchronous Win32 messages can reenter this procedure.
+            let checkbox: Option<(HWND, fn(bool) -> PrefsDelta)> = {
                 let st = state_rc.borrow();
-                (st.ctrl_species, st.ctrl_sound, st.ctrl_paused, st.ctrl_dot)
+                match id {
+                    ID_SOUND_CHECK => Some((st.ctrl_sound, PrefsDelta::SetSoundEnabled)),
+                    ID_INTERACTION_SOUND => Some((
+                        st.ctrl_interaction_sound,
+                        PrefsDelta::SetInteractionSoundEnabled,
+                    )),
+                    ID_CHARACTER_SOUND => Some((
+                        st.ctrl_character_sound,
+                        PrefsDelta::SetCharacterSoundEnabled,
+                    )),
+                    ID_PAUSED_CHECK => Some((st.ctrl_paused, PrefsDelta::SetPaused)),
+                    ID_DOT_CHECK => Some((st.ctrl_dot, PrefsDelta::SetShowPointerDot)),
+                    _ => None,
+                }
             };
-            let sel_species = if id == ID_SPECIES {
-                Some(SendMessageW(h_species, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0)
-            } else {
-                None
+            let is_checked = |control| {
+                SendMessageW(control, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))).0 != 0
             };
-            let chk_sound = if id == ID_SOUND_CHECK {
-                Some(SendMessageW(h_sound, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))).0 != 0)
-            } else {
-                None
-            };
-            let chk_paused = if id == ID_PAUSED_CHECK {
-                Some(SendMessageW(h_paused, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))).0 != 0)
-            } else {
-                None
-            };
-            let chk_dot = if id == ID_DOT_CHECK {
-                Some(SendMessageW(h_dot, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))).0 != 0)
+            let mut delta = if let Some((control, change)) = checkbox {
+                Some(change(is_checked(control)))
+            } else if (ID_SAMPLE_CHECK_BASE..ID_SAMPLE_CHECK_BASE + SAMPLE_COUNT as isize).contains(&id) {
+                let index = (id - ID_SAMPLE_CHECK_BASE) as usize;
+                let control = state_rc.borrow().ctrl_samples[index].toggle;
+                Some(PrefsDelta::SetSoundItemEnabled(SoundSample::ALL[index], is_checked(control)))
             } else {
                 None
             };
 
             let sync_plan = {
                 let mut st = state_rc.borrow_mut();
-                let mut delta: Option<PrefsDelta> = None;
                 match id {
-                    ID_SPECIES => {
-                        if let Some(sel) = sel_species {
-                            if let Some((sp, _, _)) = SPECIES_UI_LIST.get(sel.max(0) as usize) {
-                                delta = Some(PrefsDelta::SetSpecies(sp.as_str().to_string()));
-                            }
-                        }
+                    ID_LANG_ZH => delta = Some(PrefsDelta::SetLanguage("zh".to_owned())),
+                    ID_LANG_EN => delta = Some(PrefsDelta::SetLanguage("en".to_owned())),
+                    t if (ID_SPECIES_BASE..ID_SPECIES_BASE + SPECIES.len() as isize).contains(&t) => {
+                        let profile = SPECIES[(t - ID_SPECIES_BASE) as usize];
+                        delta = Some(PrefsDelta::SetSpecies(profile.id));
                     }
-                    ID_SOUND_CHECK => {
-                        if let Some(v) = chk_sound {
-                            delta = Some(PrefsDelta::SetSoundEnabled(v));
-                        }
-                    }
-                    ID_PAUSED_CHECK => {
-                        if let Some(v) = chk_paused {
-                            delta = Some(PrefsDelta::SetPaused(v));
-                        }
-                    }
-                    ID_DOT_CHECK => {
-                        if let Some(v) = chk_dot {
-                            delta = Some(PrefsDelta::SetShowPointerDot(v));
-                        }
-                    }
-                    ID_LANG_BTN => {
-                        let next_lang = if st.settings.language == "zh" {
-                            "en".to_string()
-                        } else {
-                            "zh".to_string()
-                        };
-                        delta = Some(PrefsDelta::SetLanguage(next_lang));
-                    }
-                    ID_MEOW_BTN => {
-                        st.events
-                            .push_back(StampedPrefsEvent::now(PrefsEvent::TestMeow));
+                    t if (ID_SAMPLE_BASE..ID_SAMPLE_BASE + SAMPLE_COUNT as isize).contains(&t) => {
+                        let sample = SoundSample::ALL[(t - ID_SAMPLE_BASE) as usize];
+                        let st = &mut *st;
+                        st.preview.press(&st.settings, sample);
                     }
                     ID_RESET_BTN => {
                         delta = Some(PrefsDelta::ResetDefaults);
@@ -839,7 +900,13 @@ unsafe extern "system" fn prefs_wnd_proc(
                     _ => {}
                 }
                 if let Some(d) = delta {
+                    let old_species = st.settings.species().id;
                     apply_prefs_delta(&mut st.settings, d.clone());
+                    if old_species != st.settings.species().id {
+                        // Stop the old voice even if another selection arrives in this pump.
+                        let st = &mut *st;
+                        st.preview.update_switches(&st.settings);
+                    }
                     st.rerender_preview();
                     // P1-R8-02: Emit field-specific PrefsDelta so unrelated U2 edits never clobber
                     // a same-pump Hotkey/Tray Pause state!
@@ -882,6 +949,9 @@ impl WinPrefsWindow {
             let class_w = to_wide("PawCursorU2PrefsWin32");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(prefs_wnd_proc),
+                hIcon: windows::Win32::UI::WindowsAndMessaging::LoadIconW(
+                    Some(hinst.into()), crate::APP_ICON_RESOURCE,
+                ).map_err(|e| format!("LoadIconW(preferences) failed: {e}"))?,
                 hInstance: hinst.into(),
                 lpszClassName: PCWSTR(class_w.as_ptr()),
                 ..Default::default()
@@ -893,7 +963,7 @@ impl WinPrefsWindow {
                 }
             }
 
-            let title_w = to_wide("PawCursor Preferences");
+            let title_w = to_wide(crate::prefs_shared::preferences_title(initial.language == "zh"));
             let hwnd = CreateWindowExW(
                 Default::default(),
                 PCWSTR(class_w.as_ptr()),
@@ -924,10 +994,10 @@ impl WinPrefsWindow {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
 
-            let combo_cls = to_wide("COMBOBOX");
             let btn_cls = to_wide("BUTTON");
             let stat_cls = to_wide("STATIC");
-            let mut layout_items = Vec::with_capacity(28);
+            let mut layout_items =
+                Vec::with_capacity(23 + SPECIES.len() + COAT_SWATCHES.len() + 3 * SAMPLE_COUNT);
 
             let mut add_child = |cls: PCWSTR,
                                  txt: &str,
@@ -959,31 +1029,47 @@ impl WinPrefsWindow {
                 child
             };
 
-            let lbl_species = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 168.0, 20.0, 240.0, 18.0);
-            let ctrl_species = add_child(
-                PCWSTR(combo_cls.as_ptr()),
-                "",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
-                Some(ID_SPECIES),
-                168.0,
-                42.0,
-                244.0,
-                180.0,
+            let radio = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTORADIOBUTTON as u32);
+            let ctrl_lang_zh = add_child(
+                PCWSTR(btn_cls.as_ptr()), "中文", radio | WS_GROUP, Some(ID_LANG_ZH),
+                168.0, 6.0, 134.0, 22.0,
             );
-
-            let lbl_swatch = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 168.0, 78.0, 244.0, 18.0);
+            let ctrl_lang_en = add_child(
+                PCWSTR(btn_cls.as_ptr()), "English", radio, Some(ID_LANG_EN),
+                318.0, 6.0, 142.0, 22.0,
+            );
+            // Keep native radio semantics, but use pressed faces so a fixed-DPI radio
+            // glyph doesn't crowd the labels on narrow screens. Allow more room for Orange Cat.
+            let species_radio = radio | WINDOW_STYLE(BS_PUSHLIKE as u32);
+            let species_columns: [(f64, f64); SPECIES.len()] =
+                [(168.0, 90.0), (261.0, 110.0), (374.0, 86.0)];
+            let ctrl_species = std::array::from_fn(|index| {
+                let (x, width) = species_columns[index];
+                let style = if index == 0 { species_radio | WS_GROUP } else { species_radio };
+                add_child(
+                    PCWSTR(btn_cls.as_ptr()),
+                    SPECIES[index].label(initial.language == "zh"),
+                    style,
+                    Some(ID_SPECIES_BASE + index as isize),
+                    x, 31.0, width, 22.0,
+                )
+            });
+            let lbl_swatch = add_child(
+                PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE | WS_GROUP, None,
+                168.0, 56.0, 292.0, 18.0,
+            );
             let mut ctrl_swatches = [HWND::default(); COAT_SWATCHES.len()];
-            for i in 0..COAT_SWATCHES.len() {
+            for (i, preset) in coat_swatches(initial).iter().enumerate() {
                 ctrl_swatches[i] = add_child(
                     PCWSTR(btn_cls.as_ptr()),
-                    COAT_SWATCHES[i].name_en,
+                    if initial.language == "zh" { preset.name_zh } else { preset.name_en },
                     WS_CHILD
                         | WS_VISIBLE
                         | WS_TABSTOP
                         | WINDOW_STYLE((BS_PUSHBUTTON | BS_BITMAP) as u32),
                     Some(ID_SWATCH_BASE + i as isize),
-                    168.0 + (i as f64) * 38.0,
-                    102.0,
+                    168.0 + (i as f64) * 64.0,
+                    77.0,
                     34.0,
                     34.0,
                 );
@@ -994,8 +1080,8 @@ impl WinPrefsWindow {
                 let _ = SendMessageW(tr, TBM_SETRANGE, Some(WPARAM(1)), Some(LPARAM(range as isize)));
             };
 
-            let lbl_size = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 168.0, 392.0, 18.0);
-            let ctrl_size = add_child(TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_SIZE), 20.0, 188.0, 392.0, 26.0);
+            let lbl_size = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 168.0, 114.0, 292.0, 18.0);
+            let ctrl_size = add_child(TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_SIZE), 168.0, 135.0, 292.0, 24.0);
             set_track_range(ctrl_size, 50, 250);
 
             let ctrl_sound = add_child(
@@ -1004,23 +1090,87 @@ impl WinPrefsWindow {
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
                 Some(ID_SOUND_CHECK),
                 20.0,
-                222.0,
-                230.0,
+                162.0,
+                180.0,
                 22.0,
             );
-            let ctrl_meow = add_child(
+            let lbl_preview_hint = add_child(
+                PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None,
+                206.0, 164.0, 254.0, 20.0,
+            );
+            let lbl_volume = add_child(
+                PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None,
+                20.0, 192.0, 180.0, 20.0,
+            );
+            let ctrl_volume = add_child(
+                TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_VOLUME),
+                206.0, 188.0, 254.0, 26.0,
+            );
+            set_track_range(ctrl_volume, 0, 100);
+
+            // Group headers, group sliders and individual rows use the same columns.
+            let interaction_x = 20.0;
+            let character_x = 248.0;
+            let column_width = 212.0;
+            let ctrl_interaction_sound = add_child(
                 PCWSTR(btn_cls.as_ptr()),
                 "",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-                Some(ID_MEOW_BTN),
-                312.0,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+                Some(ID_INTERACTION_SOUND),
+                interaction_x,
                 220.0,
-                100.0,
-                26.0,
+                column_width,
+                22.0,
             );
-            let lbl_volume = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 252.0, 392.0, 18.0);
-            let ctrl_volume = add_child(TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_VOLUME), 20.0, 272.0, 392.0, 26.0);
-            set_track_range(ctrl_volume, 0, 100);
+            let ctrl_character_sound = add_child(
+                PCWSTR(btn_cls.as_ptr()),
+                "",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+                Some(ID_CHARACTER_SOUND),
+                character_x,
+                220.0,
+                column_width,
+                22.0,
+            );
+            let ctrl_interaction_volume = add_child(
+                TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_INTERACTION_VOLUME),
+                interaction_x, 246.0, column_width, 24.0,
+            );
+            let ctrl_character_volume = add_child(
+                TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_CHARACTER_VOLUME),
+                character_x, 246.0, column_width, 24.0,
+            );
+            set_track_range(ctrl_interaction_volume, 0, 100);
+            set_track_range(ctrl_character_volume, 0, 100);
+            let ctrl_samples = std::array::from_fn(|index| {
+                let x = match SoundSample::ALL[index].group() {
+                    SoundGroup::Interaction => interaction_x,
+                    SoundGroup::Character => character_x,
+                };
+                let y = 276.0 + (index % 3) as f64 * 58.0;
+                let play_width = 60.0;
+                let toggle = add_child(
+                    PCWSTR(btn_cls.as_ptr()),
+                    "",
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+                    Some(ID_SAMPLE_CHECK_BASE + index as isize),
+                    x, y + 1.0, column_width - play_width - 6.0, 22.0,
+                );
+                let play = add_child(
+                    PCWSTR(btn_cls.as_ptr()),
+                    "",
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                    Some(ID_SAMPLE_BASE + index as isize),
+                    x + column_width - play_width, y, play_width, 24.0,
+                );
+                let volume = add_child(
+                    TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                    Some(ID_SAMPLE_VOLUME_BASE + index as isize),
+                    x, y + 28.0, column_width, 24.0,
+                );
+                set_track_range(volume, 0, 100);
+                SoundControls { toggle, play, volume }
+            });
 
             let ctrl_paused = add_child(
                 PCWSTR(btn_cls.as_ptr()),
@@ -1028,20 +1178,20 @@ impl WinPrefsWindow {
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
                 Some(ID_PAUSED_CHECK),
                 20.0,
-                306.0,
-                340.0,
+                452.0,
+                440.0,
                 22.0,
             );
 
-            let lbl_behavior = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 336.0, 392.0, 18.0);
-            let lbl_speed = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 360.0, 180.0, 18.0);
-            let ctrl_speed = add_child(TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_SPEED), 206.0, 356.0, 206.0, 26.0);
+            let lbl_behavior = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 484.0, 440.0, 20.0);
+            let lbl_speed = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 514.0, 180.0, 20.0);
+            let ctrl_speed = add_child(TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_SPEED), 206.0, 510.0, 254.0, 26.0);
             set_track_range(ctrl_speed, 35, 250);
-            let lbl_dist = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 390.0, 180.0, 18.0);
-            let ctrl_dist = add_child(TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_DIST), 206.0, 386.0, 206.0, 26.0);
+            let lbl_dist = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 546.0, 180.0, 20.0);
+            let ctrl_dist = add_child(TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_DIST), 206.0, 542.0, 254.0, 26.0);
             set_track_range(ctrl_dist, 0, 120);
-            let lbl_sleep = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 420.0, 180.0, 18.0);
-            let ctrl_sleep = add_child(TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_SLEEP), 206.0, 416.0, 206.0, 26.0);
+            let lbl_sleep = add_child(PCWSTR(stat_cls.as_ptr()), "", WS_CHILD | WS_VISIBLE, None, 20.0, 578.0, 180.0, 20.0);
+            let ctrl_sleep = add_child(TRACKBAR_CLASSW, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, Some(ID_SLEEP), 206.0, 574.0, 254.0, 26.0);
             set_track_range(ctrl_sleep, 5, 600);
 
             let ctrl_dot = add_child(
@@ -1050,33 +1200,24 @@ impl WinPrefsWindow {
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
                 Some(ID_DOT_CHECK),
                 20.0,
-                454.0,
-                200.0,
+                620.0,
+                300.0,
                 22.0,
-            );
-            let ctrl_lang = add_child(
-                PCWSTR(btn_cls.as_ptr()),
-                "",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-                Some(ID_LANG_BTN),
-                230.0,
-                450.0,
-                76.0,
-                28.0,
             );
             let ctrl_reset = add_child(
                 PCWSTR(btn_cls.as_ptr()),
                 "",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
                 Some(ID_RESET_BTN),
-                314.0,
-                450.0,
-                98.0,
+                334.0,
+                616.0,
+                126.0,
                 28.0,
             );
 
             let inner = Rc::new(RefCell::new(WinPrefsInner {
                 settings: initial.clone(),
+                preview: SoundPreview::default(),
                 events: VecDeque::new(),
                 closed: false,
                 dpi,
@@ -1088,14 +1229,17 @@ impl WinPrefsWindow {
                 font: HFONT::default(),
                 renderer: StickerRenderer::new(),
                 preview_phase: 0.0,
-                lbl_species,
-                ctrl_species,
                 lbl_swatch,
                 ctrl_swatches,
                 lbl_size,
                 ctrl_size,
                 ctrl_sound,
-                ctrl_meow,
+                ctrl_interaction_sound,
+                ctrl_character_sound,
+                ctrl_interaction_volume,
+                ctrl_character_volume,
+                lbl_preview_hint,
+                ctrl_samples,
                 lbl_volume,
                 ctrl_volume,
                 ctrl_paused,
@@ -1107,7 +1251,9 @@ impl WinPrefsWindow {
                 lbl_sleep,
                 ctrl_sleep,
                 ctrl_dot,
-                ctrl_lang,
+                ctrl_lang_zh,
+                ctrl_lang_en,
+                ctrl_species,
                 ctrl_reset,
                 layout_items,
             }));
@@ -1138,6 +1284,10 @@ impl WinPrefsWindow {
         self.hwnd
     }
 
+    pub fn set_sound_preview(&mut self, preview: SoundPreview) {
+        self.state.borrow_mut().preview = preview;
+    }
+
     pub fn focus(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
@@ -1152,6 +1302,9 @@ impl WinPrefsWindow {
     pub fn sync_external_settings(&mut self, settings: &PetSettings) {
         let plan = {
             let mut st = self.state.borrow_mut();
+            if st.closed {
+                return;
+            }
             st.settings = settings.clone();
             st.rerender_preview();
             build_ui_sync_plan(&mut st)
@@ -1166,7 +1319,7 @@ impl WinPrefsWindow {
         let (events, should_repaint) = {
             let mut st = self.state.borrow_mut();
             let evs: Vec<StampedPrefsEvent> = st.events.drain(..).collect();
-            let repaint = if !suspended && dt_sec > 0.0 {
+            let repaint = if !st.closed && !suspended && dt_sec > 0.0 {
                 st.preview_phase = (st.preview_phase + dt_sec * 0.25) % 1.0;
                 st.rerender_preview();
                 true

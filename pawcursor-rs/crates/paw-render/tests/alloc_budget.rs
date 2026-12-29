@@ -8,8 +8,8 @@
 
 use paw_core::clips::{evaluate_clip_pose, ClipEvalDynamics};
 use paw_core::controller::PetController;
-use paw_core::species::resolve_species;
-use paw_core::types::{ClipId, Direction8, PetSettings, SpeciesId, CLIP_LIST};
+use paw_core::species::{BLACK_CAT, COW_CAT, ORANGE_CAT, RENDER_SCALE};
+use paw_core::types::{ClipId, Direction8, PetSettings, CLIP_LIST};
 use paw_core::yarn::YarnBallPhysics;
 use paw_render::sdf::{
     populate_character_sdf, ContourPool, MultiPartSdfCompositor, RimSpanPool, PART_EAR_L,
@@ -104,7 +104,6 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
     // =========================================================================
     let mut ctrl = PetController::new(500.0, 400.0, 0xA110_C001);
     ctrl.update_settings(PetSettings {
-        species_id: "orange-tabby".to_string(),
         size: 1.0,
         sound_enabled: true,
         ..PetSettings::default()
@@ -148,8 +147,7 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
     // =========================================================================
     // 2. paw-render SDF engine (populate + dual union contours + 6 part rim spans + occlusion)
     // =========================================================================
-    let orange = resolve_species(SpeciesId::OrangeTabby);
-    let black = resolve_species(SpeciesId::BlackCat);
+    let black = &BLACK_CAT;
     let mut sdf = MultiPartSdfCompositor::new(96, 96);
     let mut sticker_pool = ContourPool::with_capacity(4096, 32);
     let mut fur_pool = ContourPool::with_capacity(4096, 32);
@@ -166,9 +164,10 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
     ];
 
     // Warmup
-    let warm_pose = evaluate_clip_pose(ClipId::Run, 0.25, orange, &dyn_default);
-    populate_character_sdf(&mut sdf, &warm_pose, Direction8::DownRight.angle_rad(), orange, false);
-    sdf.extract_union_contours_into(3.0, 2, 3, &mut sticker_pool);
+    let warm_pose = evaluate_clip_pose(ClipId::Run, 0.25, black, &dyn_default);
+    let warm_opts = RenderPetOptions::new(&warm_pose, Direction8::DownRight.angle_rad(), black, 96.0, 118.0, RENDER_SCALE);
+    populate_character_sdf(&mut sdf, &warm_pose, Direction8::DownRight.angle_rad(), black, false);
+    sdf.extract_union_contours_into(warm_opts.outline_width, 2, 3, &mut sticker_pool);
     sdf.extract_union_contours_into(0.0, 1, 2, &mut fur_pool);
     for &(part, excl, lo, hi) in &rim_rules {
         sdf.extract_part_rim_spans_into(part, excl, lo, hi, &mut rim_pool);
@@ -176,13 +175,12 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
 
     let (sdf_count, sdf_bytes, _) = measure_allocs(|| {
         for i in 0..60usize {
-            let sp = if i % 2 == 0 { orange } else { black };
             let dir = Direction8::ALL[i % 8];
             let clip = CLIP_LIST[i % CLIP_LIST.len()].id;
             let phase = ((i as f64) * 0.13) % 1.0;
-            let pose = evaluate_clip_pose(clip, phase, sp, &dyn_default);
-            let rig = populate_character_sdf(&mut sdf, &pose, dir.angle_rad(), sp, false);
-            sdf.extract_union_contours_into(3.0, 2, 3, &mut sticker_pool);
+            let pose = evaluate_clip_pose(clip, phase, black, &dyn_default);
+            let rig = populate_character_sdf(&mut sdf, &pose, dir.angle_rad(), black, false);
+            sdf.extract_union_contours_into(warm_opts.outline_width, 2, 3, &mut sticker_pool);
             sdf.extract_union_contours_into(0.0, 1, 2, &mut fur_pool);
             for &(part, excl, lo, hi) in &rim_rules {
                 sdf.extract_part_rim_spans_into(part, excl, lo, hi, &mut rim_pool);
@@ -199,16 +197,16 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
     // Stage timing breakdown (separate from alloc check)
     {
         use std::time::Instant;
-        let pose = evaluate_clip_pose(ClipId::Run, 0.25, orange, &dyn_default);
+        let pose = evaluate_clip_pose(ClipId::Run, 0.25, black, &dyn_default);
         let n = 100usize;
         let t0 = Instant::now();
         for _ in 0..n {
-            populate_character_sdf(&mut sdf, &pose, Direction8::DownRight.angle_rad(), orange, false);
+            populate_character_sdf(&mut sdf, &pose, Direction8::DownRight.angle_rad(), black, false);
         }
         let pop_us = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
         let t1 = Instant::now();
         for _ in 0..n {
-            sdf.extract_union_contours_into(3.0, 2, 3, &mut sticker_pool);
+            sdf.extract_union_contours_into(warm_opts.outline_width, 2, 3, &mut sticker_pool);
             sdf.extract_union_contours_into(0.0, 1, 2, &mut fur_pool);
         }
         let union_us = t1.elapsed().as_secs_f64() * 1e6 / n as f64;
@@ -221,25 +219,16 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
         let rim_us = t2.elapsed().as_secs_f64() * 1e6 / n as f64;
         let mut r_tmp = StickerRenderer::new();
         let mut b_tmp = CpuFrameBuffer::new(192, 192, 2.0);
-        let opts = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), orange, 96.0, 118.0, 1.3);
+        let opts = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), black, 96.0, 118.0, RENDER_SCALE);
         r_tmp.render(&mut b_tmp, &opts);
         let t3 = Instant::now();
         for _ in 0..n {
             b_tmp.clear_transparent();
             r_tmp.render(&mut b_tmp, &opts);
         }
-        let full_ot_us = t3.elapsed().as_secs_f64() * 1e6 / n as f64;
-        let bpose = evaluate_clip_pose(ClipId::Run, 0.25, black, &dyn_default);
-        let bopts = RenderPetOptions::new(&bpose, Direction8::DownRight.angle_rad(), black, 96.0, 118.0, 1.3);
-        r_tmp.render(&mut b_tmp, &bopts);
-        let t4 = Instant::now();
-        for _ in 0..n {
-            b_tmp.clear_transparent();
-            r_tmp.render(&mut b_tmp, &bopts);
-        }
-        let full_bc_us = t4.elapsed().as_secs_f64() * 1e6 / n as f64;
+        let full_bc_us = t3.elapsed().as_secs_f64() * 1e6 / n as f64;
         eprintln!(
-            "[Stage Timing] populate={pop_us:.1}us | union_contours={union_us:.1}us | rim_spans={rim_us:.1}us | full_black_cat={full_bc_us:.1}us | full_orange_tabby={full_ot_us:.1}us"
+            "[Stage Timing] populate={pop_us:.1}us | union_contours={union_us:.1}us | rim_spans={rim_us:.1}us | full_black_cat={full_bc_us:.1}us"
         );
     }
 
@@ -251,9 +240,20 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
     let mut yarn = YarnBallPhysics::new(96.0, 110.0);
 
     // Warmup masks & pools at 384x384 physical pixels
-    let warm_opts = RenderPetOptions::new(&warm_pose, Direction8::DownRight.angle_rad(), orange, 96.0, 118.0, 1.3);
     renderer.render(&mut buf, &warm_opts);
     renderer.render_yarn_ball_reused(buf.pixmap_mut(), 2.0, &yarn, 0.0, 0.0, 1.3);
+
+    // Extra markings and pupil highlights use the same masks as the plain coat.
+    let pose = evaluate_clip_pose(ClipId::Idle, 0.2, black, &dyn_default);
+    let mut coat_allocations = |cat| {
+        let opts = RenderPetOptions::new(&pose, Direction8::Down.angle_rad(), cat, 96., 118., RENDER_SCALE);
+        buf.clear_transparent();
+        renderer.render(&mut buf, &opts);
+        buf.clear_transparent();
+        measure_allocs(|| { renderer.render(&mut buf, &opts); })
+    };
+    assert_eq!(coat_allocations(black), coat_allocations(&ORANGE_CAT));
+    assert_eq!(coat_allocations(black), coat_allocations(&COW_CAT));
 
     let frames = 60usize;
     let mut bgra_out = vec![0u8; (buf.physical_width() as usize) * 4 * (buf.physical_height() as usize)];
@@ -269,7 +269,7 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
         let pose = evaluate_clip_pose(ClipId::Run, phase, black, &dyn_default);
         let (c, b, m) = measure_allocs(|| {
             buf.clear_transparent();
-            let opts = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), black, 96.0, 118.0, 1.3);
+            let opts = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), black, 96.0, 118.0, RENDER_SCALE);
             renderer.render(&mut buf, &opts);
             buf.write_premultiplied_bgra_strided(&mut bgra_out, stride);
         });
@@ -278,27 +278,6 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
         bc_max_single = bc_max_single.max(m);
         bc_total_allocs += c;
         bc_total_bytes += b;
-    }
-
-    let mut ot_max_f_allocs = 0usize;
-    let mut ot_max_f_bytes = 0usize;
-    let mut ot_max_single = 0usize;
-    let mut ot_total_allocs = 0usize;
-    let mut ot_total_bytes = 0usize;
-    for i in 0..frames {
-        let phase = (i as f64) / (frames as f64);
-        let pose = evaluate_clip_pose(ClipId::Run, phase, orange, &dyn_default);
-        let (c, b, m) = measure_allocs(|| {
-            buf.clear_transparent();
-            let opts = RenderPetOptions::new(&pose, Direction8::DownRight.angle_rad(), orange, 96.0, 118.0, 1.3);
-            renderer.render(&mut buf, &opts);
-            buf.write_premultiplied_bgra_strided(&mut bgra_out, stride);
-        });
-        ot_max_f_allocs = ot_max_f_allocs.max(c);
-        ot_max_f_bytes = ot_max_f_bytes.max(b);
-        ot_max_single = ot_max_single.max(m);
-        ot_total_allocs += c;
-        ot_total_bytes += b;
     }
 
     let mut yarn_max_f_allocs = 0usize;
@@ -332,27 +311,21 @@ fn f1_engine_zero_alloc_and_full_raster_allocation_budget() {
 
     let bc_per_frame = bc_total_allocs as f64 / frames as f64;
     let bc_kb_per_frame = (bc_total_bytes as f64 / frames as f64) / 1024.0;
-    let ot_per_frame = ot_total_allocs as f64 / frames as f64;
-    let ot_kb_per_frame = (ot_total_bytes as f64 / frames as f64) / 1024.0;
     let yarn_per_frame = yarn_total_allocs as f64 / frames as f64;
     let yarn_kb_per_frame = (yarn_total_bytes as f64 / frames as f64) / 1024.0;
 
     eprintln!(
-        "[RFC F1 Alloc Budget (PER-FRAME + BGRA export)] core=0 allocs/0B | sdf=0 allocs/0B | black-cat avg={bc_per_frame:.1} max={bc_max_f_allocs} allocs/f (avg={bc_kb_per_frame:.1} max={:.1} KiB/f, max_single={bc_max_single}B) | orange-tabby avg={ot_per_frame:.1} max={ot_max_f_allocs} allocs/f (avg={ot_kb_per_frame:.1} max={:.1} KiB/f, max_single={ot_max_single}B) | yarn avg={yarn_per_frame:.1} max={yarn_max_f_allocs} allocs/f (avg={yarn_kb_per_frame:.1} max={:.1} KiB/f, giant_1152_max={big_yarn_max}B)",
+        "[RFC F1 Alloc Budget (PER-FRAME + BGRA export)] core=0 allocs/0B | sdf=0 allocs/0B | black-cat avg={bc_per_frame:.1} max={bc_max_f_allocs} allocs/f (avg={bc_kb_per_frame:.1} max={:.1} KiB/f, max_single={bc_max_single}B) | yarn avg={yarn_per_frame:.1} max={yarn_max_f_allocs} allocs/f (avg={yarn_kb_per_frame:.1} max={:.1} KiB/f, giant_1152_max={big_yarn_max}B)",
         bc_max_f_bytes as f64 / 1024.0,
-        ot_max_f_bytes as f64 / 1024.0,
         yarn_max_f_bytes as f64 / 1024.0,
     );
 
     // Enforce STRICT PER-FRAME ceilings (not just averages!) for full raster + BGRA export (P1-R2-01):
     assert!(bc_max_single < 65_536, "black-cat unexpected large allocation: {bc_max_single}B");
-    assert!(ot_max_single < 65_536, "orange-tabby unexpected large allocation: {ot_max_single}B");
     assert!(yarn_max_single < 65_536, "yarn_reused unexpected large allocation: {yarn_max_single}B");
     assert!(big_yarn_max < 65_536, "giant 1152x1152 yarn_reused allocated a full mask: {big_yarn_max}B");
     assert!(bc_max_f_allocs <= 300, "black-cat single-frame alloc count exceeded 300: {bc_max_f_allocs}");
     assert!(bc_max_f_bytes <= 320 * 1024, "black-cat single-frame bytes exceeded 320 KiB: {bc_max_f_bytes}");
-    assert!(ot_max_f_allocs <= 700, "orange-tabby single-frame alloc count exceeded 700: {ot_max_f_allocs}");
-    assert!(ot_max_f_bytes <= 600 * 1024, "orange-tabby single-frame bytes exceeded 600 KiB: {ot_max_f_bytes}");
     assert!(yarn_max_f_allocs <= 200, "yarn single-frame alloc count exceeded 200: {yarn_max_f_allocs}");
     assert!(yarn_max_f_bytes <= 260 * 1024, "yarn single-frame bytes exceeded 260 KiB: {yarn_max_f_bytes}");
 }

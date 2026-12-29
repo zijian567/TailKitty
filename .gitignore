@@ -1,7 +1,15 @@
 # Rust build outputs
 /pawcursor-rs/target/
 /pawcursor-rs/vendor/cpal-0.18.2/target/
+/website/paw-wasm/target/
 target/
+
+# Website dependencies, Next.js build cache & local installer mirrors
+/website/node_modules/
+/website/.next/
+/website/out/
+/website/tsconfig.tsbuildinfo
+/website/public/downloads/
 
 # Local packaged bundles & archives
 /dist/

@@ -1,0 +1,310 @@
+@import "tailwindcss";
+
+@theme {
+  /* catcursor.space inspired visual system */
+  --color-ground: #eaeaea;
+  --color-paper: #f6f6f3;
+  --color-dim: #dcdcd9;
+  --color-dim-active: #d4d4d1;
+  --color-line: #d4d4d1;
+  --color-ink: #050505;
+  --color-text: #4c4c4a;
+  --color-amber: #e9b53a;
+  --color-amber-hover: #dfa92c;
+  --color-amber-active: #d19c22;
+  --color-coffee: #ffdd00;
+  --color-yarn: #d8573d;
+
+  --font-sans: var(--font-figtree), var(--font-noto-sc), "Segoe UI", system-ui, sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-card: 28px;
+  --radius-pill: 9999px;
+}
+
+:root {
+  --ground: #eaeaea;
+  --paper: #f6f6f3;
+  --dim: #dcdcd9;
+  --line: #d4d4d1;
+  --ink: #050505;
+  --text: #4c4c4a;
+  --amber: #e9b53a;
+  --amber-hover: #dfa92c;
+  --amber-active: #d19c22;
+  --edge: max(clamp(20px, 4.5vw, 72px), calc(38.75vw - 672px), calc(50vw - 960px));
+}
+
+@layer base {
+  html {
+    background-color: var(--ground);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-weight: 500;
+    scrollbar-gutter: stable;
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+
+  body {
+    min-block-size: 100dvb;
+    background-color: var(--ground);
+    color: var(--ink);
+    overflow-x: clip;
+  }
+
+  ::selection {
+    background-color: rgba(233, 181, 58, 0.38);
+    color: var(--ink);
+  }
+
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2.5px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--ground);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #c8c8c4;
+    border: 2px solid var(--ground);
+    border-radius: 99px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #a8a8a3;
+  }
+}
+
+.edge-pad {
+  padding-inline: var(--edge);
+}
+
+.type-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hero-h1 {
+  font-size: clamp(40px, 5.2vw, 62px);
+  line-height: 1.04;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.hero-price {
+  font-size: clamp(48px, 4.4vw, 64px);
+  line-height: 0.92;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+.scene-h2 {
+  font-size: clamp(28px, 3vw, 44px);
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.shot-frame {
+  border: 6px solid var(--paper);
+  border-radius: 28px;
+  background-color: var(--paper);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.11);
+}
+
+/* Pill navigation & buttons matching catcursor.space */
+.pill-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 22px;
+  background-color: var(--paper);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+.pill-nav:hover {
+  background-color: var(--dim);
+}
+
+.pill-nav:active {
+  background-color: var(--line);
+  transform: scale(0.98);
+}
+
+.pill-amber {
+  background-color: var(--amber);
+  color: var(--ink);
+}
+
+.pill-amber:hover {
+  background-color: var(--amber-hover);
+}
+
+.pill-amber:active {
+  background-color: var(--amber-active);
+}
+
+.pill-ink {
+  background-color: var(--ink);
+  color: var(--paper);
+}
+
+.pill-ink:hover {
+  background-color: #242423;
+}
+
+.pill-ink:active {
+  background-color: #363634;
+}
+
+/* Tilted masking tape + swaying feather cat toy on hero card */
+.ct-tape-shadow {
+  filter: drop-shadow(0 1.5px 2px rgba(20, 15, 6, 0.14))
+    drop-shadow(0 0.5px 0.5px rgba(20, 15, 6, 0.08));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ct-toy-sway {
+    transform-origin: 50% 0%;
+    animation: ct-sway 4.4s ease-in-out infinite;
+  }
+
+  .ct-feather-left {
+    transform-origin: 28px 34px;
+    animation: ct-flutter 3.1s ease-in-out infinite;
+  }
+
+  .ct-feather-right {
+    transform-origin: 28px 34px;
+    animation: ct-flutter 3.1s ease-in-out -1.5s infinite;
+  }
+}
+
+@keyframes ct-sway {
+  0%,
+  100% {
+    transform: rotate(-5.5deg);
+  }
+  50% {
+    transform: rotate(5.5deg);
+  }
+}
+
+@keyframes ct-flutter {
+  0%,
+  100% {
+    transform: rotate(-2.5deg);
+  }
+  50% {
+    transform: rotate(2.5deg);
+  }
+}
+
+/* Accessible skip link */
+.skip-link {
+  position: fixed;
+  inset-block-start: 10px;
+  inset-inline-start: 10px;
+  z-index: 120;
+  padding: 8px 14px;
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: 99px;
+  font-size: 13px;
+  font-weight: 700;
+  transform: translateY(-200%);
+  transition: transform 0.15s ease;
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+/* Playground live dot cursor (matches html.live on play.catcursor.space) */
+html.playground-play-lock {
+  scrollbar-gutter: auto;
+}
+
+@media (any-pointer: fine) {
+  html.playground-live,
+  html.playground-live * {
+    cursor: none !important;
+  }
+}
+
+/* Sprite sheet #scrub range input matching play.catcursor.space/#sheet */
+.sheet-scrub {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: #cfcfcc;
+  outline: none;
+}
+
+.sheet-scrub::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #050505;
+  border: 4px solid #f6f6f3;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+
+.sheet-scrub::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #050505;
+  border: 4px solid #f6f6f3;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+
+/* Translucent macOS Finder context menu in Playground (.mm) */
+.macos-menu {
+  background: rgba(243, 243, 243, 0.87);
+  backdrop-filter: blur(30px) saturate(1.8);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18), 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.strip-scroll {
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.strip-scroll::-webkit-scrollbar {
+  display: none;
+}

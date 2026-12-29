@@ -81,7 +81,7 @@ impl HotkeyController {
                 Some(pause_hk.id())
             }
             Err(e) => {
-                eprintln!("[PawCursor] Hotkey P registration conflict (continuing): {e}");
+                eprintln!("[TailKitty] Hotkey P registration conflict (continuing): {e}");
                 None
             }
         };
@@ -91,7 +91,7 @@ impl HotkeyController {
                 Some(meow_hk.id())
             }
             Err(e) => {
-                eprintln!("[PawCursor] Hotkey M registration conflict (continuing): {e}");
+                eprintln!("[TailKitty] Hotkey M registration conflict (continuing): {e}");
                 None
             }
         };
@@ -101,7 +101,7 @@ impl HotkeyController {
                 Some(prefs_hk.id())
             }
             Err(e) => {
-                eprintln!("[PawCursor] Hotkey O registration conflict (continuing): {e}");
+                eprintln!("[TailKitty] Hotkey O registration conflict (continuing): {e}");
                 None
             }
         };

@@ -4,6 +4,7 @@
 
 pub mod cgimage;
 pub mod iosurface;
+mod visible_pixels;
 
 use crate::macos::cgimage::{CgImagePresenter, PreparedCgImage};
 use crate::macos::iosurface::{IoSurfacePresenter, PreparedIoSurface};
@@ -736,6 +737,46 @@ enum PreparedFrame {
     IoSurface(PreparedIoSurface),
 }
 
+// One small pet width of travel per side without moving the NSPanel.
+// Only the transparent host grows. The backing pool and CGImage are
+// sized from the original content rectangle and its visible pixels.
+const PET_HOST_SIDE: f64 = 576.;
+
+fn host_rect(role: SurfaceLayerRole, content: LogicalRect, current: Option<LogicalRect>) -> LogicalRect {
+    if role != SurfaceLayerRole::PetBody
+        || content.width >= PET_HOST_SIDE
+        || content.height >= PET_HOST_SIDE
+    {
+        return content;
+    }
+    if let Some(host) = current {
+        if host.width == PET_HOST_SIDE && host.height == PET_HOST_SIDE && host.contains_rect(content, 0.) {
+            return host;
+        }
+    }
+    LogicalRect::centered(
+        content.x + content.width * 0.5,
+        content.y + content.height * 0.5,
+        PET_HOST_SIDE,
+        PET_HOST_SIDE,
+    )
+}
+
+fn cropped_rect(rect: LogicalRect, crop: Option<LogicalRect>) -> LogicalRect {
+    match crop {
+        None => rect,
+        Some(local) => LogicalRect { x: rect.x + local.x, y: rect.y + local.y, ..local },
+    }
+}
+
+fn layer_frame(host: LogicalRect, content: LogicalRect) -> CGRect {
+    // The layer-hosting NSView is unflipped. Quartz desktop Y grows down.
+    CGRect::new(
+        CGPoint::new(content.x - host.x, host.bottom() - content.bottom()),
+        CGSize::new(content.width, content.height),
+    )
+}
+
 /// Independent controlled Nonactivating transparent click-through `NSPanel` (NEVER uses `addChildWindow`).
 pub struct MacOverlayWindow {
     panel: Retained<NSPanel>,
@@ -744,10 +785,13 @@ pub struct MacOverlayWindow {
     role: SurfaceLayerRole,
     epoch: DisplayEpoch,
     primary_logical_height: f64,
+    host: LogicalRect,
+    crop: Option<LogicalRect>,
     applied_rect: Option<LogicalRect>,
     applied_scale: f64,
     visible: bool,
     needs_full_frame: bool,
+    last_commit_times_us: (f64, f64, f64, f64),
     move_only_count: u64,
     rejected_stale_epoch_count: u64,
 }
@@ -761,7 +805,8 @@ impl MacOverlayWindow {
         scale_factor: f64,
         primary_logical_height: f64,
     ) -> Result<Self, String> {
-        let frame = quartz_rect_to_appkit(initial_rect, primary_logical_height);
+        let host = host_rect(role, initial_rect, None);
+        let frame = quartz_rect_to_appkit(host, primary_logical_height);
         let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
 
         let alloc = mtm.alloc::<NSPanel>();
@@ -801,7 +846,7 @@ impl MacOverlayWindow {
         root_layer.setOpaque(false);
         root_layer.setFrame(CGRect::new(
             CGPoint::new(0.0, 0.0),
-            CGSize::new(initial_rect.width, initial_rect.height),
+            CGSize::new(host.width, host.height),
         ));
         view.setLayer(Some(&root_layer));
         view.setWantsLayer(true);
@@ -809,10 +854,7 @@ impl MacOverlayWindow {
         let content_layer = CALayer::layer();
         content_layer.setOpaque(false);
         content_layer.setContentsScale(scale_factor.max(1.0));
-        content_layer.setFrame(CGRect::new(
-            CGPoint::new(0.0, 0.0),
-            CGSize::new(initial_rect.width, initial_rect.height),
-        ));
+        content_layer.setFrame(layer_frame(host, initial_rect));
         root_layer.addSublayer(&content_layer);
 
         let presenter = match kind {
@@ -827,10 +869,13 @@ impl MacOverlayWindow {
             role,
             epoch: DisplayEpoch(1),
             primary_logical_height,
+            host,
+            crop: None,
             applied_rect: Some(initial_rect),
             applied_scale: scale_factor.max(1.0),
             visible: false,
             needs_full_frame: true,
+            last_commit_times_us: (0., 0., 0., 0.),
             move_only_count: 0,
             rejected_stale_epoch_count: 0,
         })
@@ -859,6 +904,46 @@ impl MacOverlayWindow {
         }
         self.needs_full_frame = true;
         Ok(())
+    }
+
+    /// Geometry, layer assignment, transaction commit and flush in microseconds.
+    pub fn last_commit_times_us(&self) -> (f64, f64, f64, f64) {
+        self.last_commit_times_us
+    }
+
+    fn place_content(&mut self, rect: LogicalRect, scale: f64, crop: Option<LogicalRect>) {
+        let host = host_rect(self.role, rect, self.applied_rect.map(|_| self.host));
+        let frame = quartz_rect_to_appkit(host, self.primary_logical_height);
+        if self.applied_rect.is_none() || host.width != self.host.width || host.height != self.host.height {
+            self.panel.setFrame_display(frame, false);
+        } else if host != self.host {
+            self.panel.setFrameOrigin(frame.origin);
+        }
+        if self.applied_scale != scale {
+            self.content_layer.setContentsScale(scale);
+        }
+        let frame = layer_frame(host, cropped_rect(rect, crop));
+        if self.applied_rect.map(|old| layer_frame(self.host, cropped_rect(old, self.crop))) != Some(frame) {
+            self.content_layer.setFrame(frame);
+        }
+        self.crop = crop;
+        self.host = host;
+        self.applied_rect = Some(rect);
+        self.applied_scale = scale;
+    }
+
+    /// Top-left pixel placement within the transparent host, for diagnostic
+    /// matching against the single-window compositor output.
+    pub fn content_placement_px(&self) -> (u32, u32, u32, u32) {
+        let rect = self.applied_rect.unwrap_or(self.host);
+        let px = |v: f64| (v * self.applied_scale).round() as u32;
+        (px(rect.x - self.host.x), px(rect.y - self.host.y),
+         px(self.host.width), px(self.host.height))
+    }
+
+    /// Identify this specific panel to an optional single-window timing probe.
+    pub fn window_number(&self) -> isize {
+        self.panel.windowNumber()
     }
 
     pub fn presenter_kind(&self) -> MacPresenterKind {
@@ -915,6 +1000,7 @@ impl NativeOverlayWindow for MacOverlayWindow {
     fn set_display_epoch(&mut self, epoch: DisplayEpoch) {
         if epoch != self.epoch {
             self.epoch = epoch;
+            self.applied_rect = None;
             // P1-5: Immediately clear stale old-epoch layer contents to transparent without incurring
             // WindowServer orderOut/orderFront tear-down stalls on active panels!
             self.clear_layer_contents_immediate();
@@ -945,6 +1031,7 @@ impl NativeOverlayWindow for MacOverlayWindow {
         plan: SubmissionPlan,
         frame: Option<&CpuFrameBuffer>,
     ) -> Result<(PresentOutcome, PresentTimingUs), String> {
+        self.last_commit_times_us = (0., 0., 0., 0.);
         // Strict DisplayEpoch enforcement (P1-07!)
         if frame_epoch < self.epoch {
             self.rejected_stale_epoch_count += 1;
@@ -977,17 +1064,14 @@ impl NativeOverlayWindow for MacOverlayWindow {
             plan
         };
 
-        let appkit_frame = quartz_rect_to_appkit(rect, self.primary_logical_height);
-
         // Pure MoveOnly path (only allowed when valid content is already presented!)
         if matches!(effective_plan, SubmissionPlan::MoveOnly) {
             let tp = Instant::now();
             if pos_changed {
                 CATransaction::begin();
                 CATransaction::setDisableActions(true);
-                self.panel.setFrameOrigin(appkit_frame.origin);
+                self.place_content(rect, scale, self.crop);
                 CATransaction::commit();
-                self.applied_rect = Some(rect);
             }
             if !self.visible {
                 self.order_front_nonactivating();
@@ -1007,8 +1091,13 @@ impl NativeOverlayWindow for MacOverlayWindow {
 
         // Phase 1 (P1-05): Prepare/acquire bounded slot BEFORE touching window geometry!
         // If all 3 slots are busy, abort WITHOUT moving the window so content and position stay locked!
+        let trim = self.role == SurfaceLayerRole::PetBody
+            && fb.scale_factor() == scale
+            && scale.fract() == 0.
+            && rect.width == f64::from(fb.logical_width())
+            && rect.height == f64::from(fb.logical_height());
         let prepared = match &mut self.presenter {
-            MacPresenterImpl::CgImage(p) => match p.prepare_frame(fb)? {
+            MacPresenterImpl::CgImage(p) => match p.prepare(fb, trim)? {
                 Some(img) => PreparedFrame::CgImage(img),
                 None => return Ok((PresentOutcome::SkippedAllSlotsBusy, PresentTimingUs::default())),
             },
@@ -1022,20 +1111,15 @@ impl NativeOverlayWindow for MacOverlayWindow {
         let t_api = Instant::now();
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        if size_changed || scale_changed {
-            self.panel.setFrame_display(appkit_frame, false);
-            self.content_layer.setContentsScale(scale);
-            self.content_layer.setFrame(CGRect::new(
-                CGPoint::new(0.0, 0.0),
-                CGSize::new(rect.width, rect.height),
-            ));
-            self.applied_rect = Some(rect);
-            self.applied_scale = scale;
-        } else if pos_changed {
-            self.panel.setFrameOrigin(appkit_frame.origin);
-            self.applied_rect = Some(rect);
+        let crop = match &prepared {
+            PreparedFrame::CgImage(img) => img.crop,
+            PreparedFrame::IoSurface(_) => None,
+        };
+        if size_changed || scale_changed || pos_changed || crop != self.crop {
+            self.place_content(rect, scale, crop);
         }
 
+        let geometry_us = t_api.elapsed().as_secs_f64() * 1e6;
         let (outcome, mut timing) = match (&mut self.presenter, prepared) {
             (MacPresenterImpl::CgImage(p), PreparedFrame::CgImage(img)) => {
                 p.commit_prepared_in_tx(&self.content_layer, img)
@@ -1045,14 +1129,21 @@ impl NativeOverlayWindow for MacOverlayWindow {
             }
             _ => unreachable!(),
         };
+        let commit_start = Instant::now();
+        let assignment_us = commit_start.duration_since(t_api).as_secs_f64() * 1e6 - geometry_us;
         CATransaction::commit();
+        let commit_us = commit_start.elapsed().as_secs_f64() * 1e6;
         if outcome == PresentOutcome::Submitted {
             self.needs_full_frame = false;
             if !self.visible {
                 self.order_front_nonactivating();
             }
         }
+        let flush_start = Instant::now();
         CATransaction::flush();
+        self.last_commit_times_us = (
+            geometry_us, assignment_us, commit_us, flush_start.elapsed().as_secs_f64() * 1e6,
+        );
         timing.present_api_us = t_api.elapsed().as_secs_f64() * 1e6;
         Ok((outcome, timing))
     }
@@ -1088,5 +1179,70 @@ impl NativeOverlayWindow for MacOverlayWindow {
         t.move_only_frames = self.move_only_count;
         t.rejected_stale_epoch_frames = self.rejected_stale_epoch_count;
         t
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn small_pet_can_cross_the_old_host_edge_without_moving_the_panel() {
+        let role = SurfaceLayerRole::PetBody;
+        let rect = LogicalRect::centered(0., 0., 192., 192.);
+        let host = host_rect(role, rect, None);
+        for x in [-192., -160., 160., 192.] {
+            let next = LogicalRect::centered(x, -90., 192., 192.);
+            assert_eq!(host_rect(role, next, Some(host)), host);
+        }
+        let outside = LogicalRect::centered(193., 0., 192., 192.);
+        let moved = host_rect(role, outside, Some(host));
+        assert_ne!(moved, host);
+        assert!(moved.contains_rect(outside, 0.));
+    }
+
+    #[test]
+    fn retina_crop_preserves_world_position() {
+        let rect = LogicalRect::centered(40., -80., 192., 192.);
+        let host = host_rect(SurfaceLayerRole::PetBody, rect, None);
+        let crop = LogicalRect { x: 16., y: 24., width: 96., height: 104. };
+        let full = layer_frame(host, rect);
+        let trimmed = layer_frame(host, cropped_rect(rect, Some(crop)));
+        assert_eq!(trimmed.origin.x, full.origin.x + crop.x);
+        assert_eq!(trimmed.origin.y + trimmed.size.height, full.origin.y + full.size.height - crop.y);
+    }
+
+    #[test]
+    fn effect_panels_keep_their_exact_footprint() {
+        let dot = LogicalRect::centered(320., 240., 28., 28.);
+        for role in [SurfaceLayerRole::WorldFxBackground, SurfaceLayerRole::WorldHitForeground] {
+            assert_eq!(host_rect(role, dot, None), dot);
+        }
+    }
+
+    #[test]
+    fn moving_pet_keeps_world_pixels_across_host_edges_and_negative_displays() {
+        let pet = SurfaceLayerRole::PetBody;
+        let mut current = None;
+        for (x, y, side) in [
+            (-610., -310., 192.), (-514., -214., 192.), (-513., -215., 192.),
+            (-520., -315., 256.), (40., 16., 320.), (12., 10., 576.),
+        ] {
+            let content = LogicalRect { x, y, width: side, height: side };
+            let host = host_rect(pet, content, current);
+            assert!(host.contains_rect(content, 0.));
+            let frame = layer_frame(host, content);
+            let window = quartz_rect_to_appkit(host, 1080.);
+            let expected = quartz_rect_to_appkit(content, 1080.);
+            assert_eq!(frame.origin.x + window.origin.x, expected.origin.x);
+            assert_eq!(frame.origin.y + window.origin.y, expected.origin.y);
+            assert_eq!(frame.size, expected.size);
+            if let Some(prev) = current {
+                if prev.contains_rect(content, 0.) && prev.width == PET_HOST_SIDE {
+                    assert_eq!(host, prev);
+                }
+            }
+            current = Some(host);
+        }
     }
 }

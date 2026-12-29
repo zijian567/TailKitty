@@ -1,4 +1,4 @@
-//! Full Windows Native Desktop Runtime for PawCursor v2 (M4 Round 2 — P1-07..P1-12, P2-05, P2-07, P2-08):
+//! Full Windows Native Desktop Runtime for TailKitty v2 (M4 Round 2 — P1-07..P1-12, P2-05, P2-07, P2-08):
 //! - PerMonitorV2 DPI + single Win32 message loop with `IsDialogMessageW` keyboard traversal
 //! - Real display refresh rate (`query_windows_display_refresh_hz`), bounded `<= 0.05s` DeepSleep substeps
 //! - Separate `system_asleep` / `display_off` / `screen_locked` suspension reasons + immediate lock epoch bump
@@ -10,7 +10,7 @@
 
 use crate::hotkeys::{HotkeyAction, HotkeyController};
 use crate::instance::SingleInstanceGuard;
-use crate::prefs_shared::PrefsEvent;
+use crate::prefs_shared::{PrefsEvent, SoundPreview};
 use crate::prefs_windows::WinPrefsWindow;
 use crate::scheduler::{FrameScheduler, FrameTier, SchedulerInput};
 use crate::settings_store::{load_settings, save_settings};
@@ -21,10 +21,11 @@ use crate::timeline::{
     PointerInputKind, RuntimeLifecycleFlags, StampedControlAction, TimelineStepper,
     TimestampedPointerEvent,
 };
-use crate::tray::{TrayAction, TrayController};
+use crate::tray::TrayController;
 use paw_audio::AudioEngine;
 use paw_core::controller::PetController;
-use paw_core::species::resolve_species_str;
+use paw_core::species::RENDER_SCALE;
+use paw_core::types::PetSettings;
 use paw_core::{
     DisplayEpoch, LogicalRect, PhysicalDirtyRect, SubmissionPlan, SurfaceLayerRole,
 };
@@ -42,6 +43,8 @@ use paw_render::sticker::{
     render_target_ripple, RenderPetOptions, StickerRenderer,
 };
 use paw_render::CpuFrameBuffer;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -110,6 +113,7 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
     let mut tray = TrayController::new(&settings)?;
     let hotkeys = HotkeyController::new()?;
     let mut audio = AudioEngine::new(settings.sound_enabled, settings.volume);
+    audio.apply_settings(&settings);
 
     let mut displays = enumerate_windows_displays()?;
     let mut pt = POINT::default();
@@ -132,7 +136,12 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
     let mut ctrl = PetController::new(init_x, init_y, 0x5041_5732);
     ctrl.update_settings(settings.clone());
     let mut renderer = StickerRenderer::new();
-    let mut layout = OverlayLayoutEngine::new(init_x, init_y, 192, settings.size);
+    let mut layout = OverlayLayoutEngine::new_with_render_scale(
+        init_x,
+        init_y,
+        192,
+        settings.size * RENDER_SCALE,
+    );
     let (ripple_w, ripple_h) = layout.ripple_surface_size();
     let (remote_hit_w, remote_hit_h) = layout.remote_hit_surface_size();
 
@@ -177,8 +186,26 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
     remote_hit_win.set_visible(false);
     remote_hit_win.release_idle_buffers();
 
+    let audio = Rc::new(RefCell::new(audio));
+    let preview_suspended = Rc::new(Cell::new(false));
+    let open_preferences = |settings: &PetSettings| {
+        let mut window = WinPrefsWindow::open(settings)?;
+        let audio = Rc::clone(&audio);
+        let suspended = Rc::clone(&preview_suspended);
+        window.set_sound_preview(SoundPreview::new(move |settings, event| {
+            if !suspended.get() {
+                if let Ok(mut engine) = audio.try_borrow_mut() {
+                    engine.apply_settings(settings);
+                    if let Some(event) = event {
+                        engine.preview(event);
+                    }
+                }
+            }
+        }));
+        Ok::<_, String>(window)
+    };
     let mut prefs_win: Option<WinPrefsWindow> = if open_prefs_on_start {
-        WinPrefsWindow::open(&settings).ok()
+        open_preferences(&settings).ok()
     } else {
         None
     };
@@ -197,7 +224,9 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
     let mut was_stopped = false;
     let mut buffers_dirty_on_resume = false;
     let mut running = true;
-    let mut timeline = TimelineStepper::new(windows_monotonic_ms());
+    let start_ms = windows_monotonic_ms();
+    ctrl.set_cursor_target(init_x, init_y, start_ms);
+    let mut timeline = TimelineStepper::new(start_ms);
     let mut last_tick = Instant::now();
     let mut last_input_at = Instant::now();
     let mut last_cursor = (init_x, init_y);
@@ -237,29 +266,14 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
         let mut need_epoch_reset = lc_out.need_epoch_reset;
         let latest_lc_boundary = lc_out.latest_lc_boundary;
         if lc_out.saw_system_wake {
-            audio.notify_device_change();
+            audio.borrow_mut().notify_device_change();
         }
         let suspended_env = lc_out.suspended_env;
+        preview_suspended.set(suspended_env);
 
         // 2. Tray / Hotkey / Lazy Win32 U2 Preferences events replayed in exact capture-seq order (`P1-R7-03`)!
         let mut merged_controls: Vec<StampedControlAction> = Vec::new();
-        for st_act in tray.poll_actions() {
-            let kind = match st_act.action {
-                TrayAction::TogglePause => ControlActionKind::TogglePause,
-                TrayAction::TriggerMeow => ControlActionKind::TriggerMeow,
-                TrayAction::SetSpecies(sp) => ControlActionKind::SetSpecies(sp),
-                TrayAction::SetSize(sz) => ControlActionKind::SetSize(sz),
-                TrayAction::ToggleSound => ControlActionKind::ToggleSound,
-                TrayAction::SetVolume(vol) => ControlActionKind::SetVolume(vol),
-                TrayAction::OpenPreferences => ControlActionKind::OpenPreferences,
-                TrayAction::Quit => ControlActionKind::Quit,
-            };
-            merged_controls.push(StampedControlAction {
-                seq: st_act.seq,
-                ts_ms: st_act.ts_ms,
-                kind,
-            });
-        }
+        merged_controls.extend(tray.poll_actions().into_iter().map(StampedControlAction::from));
         for st_hk in hotkeys.poll_actions() {
             let kind = match st_hk.action {
                 HotkeyAction::TogglePause => ControlActionKind::TogglePause,
@@ -283,13 +297,6 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
                             kind: ControlActionKind::PrefsDelta(delta),
                         });
                     }
-                    PrefsEvent::TestMeow => {
-                        merged_controls.push(StampedControlAction {
-                            seq: st_pev.seq,
-                            ts_ms: st_pev.ts_ms,
-                            kind: ControlActionKind::TriggerMeow,
-                        });
-                    }
                     PrefsEvent::Closed => {}
                 }
             }
@@ -305,18 +312,24 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
         if ctrl_outcome.open_prefs_req {
             if let Some(pw) = &prefs_win {
                 pw.focus();
-            } else if let Ok(pw) = WinPrefsWindow::open(&settings) {
+            } else if let Ok(pw) = open_preferences(&settings) {
                 prefs_win = Some(pw);
             }
         }
         if ctrl_outcome.settings_dirty {
             settings.sanitize();
+            if ctrl.settings.species().id != settings.species().id {
+                // The previous partial update belongs to the old coat and silhouette.
+                // Clear and submit the whole pet surface on the next visible frame.
+                prev_pet_dirty = None;
+                prev_pet_rect = None;
+            }
+            audio.borrow_mut().apply_settings(&settings);
             if let Err(err) = save_settings(&settings) {
-                eprintln!("[PawCursor] Failed to save settings: {err}");
+                eprintln!("[TailKitty] Failed to save settings: {err}");
             }
             ctrl.update_settings(settings.clone());
-            layout.update_pet_scale(settings.size);
-            audio.set_config(settings.sound_enabled, settings.volume);
+            layout.update_render_scale(settings.size * RENDER_SCALE);
             tray.sync_settings(&settings);
             if let Some(pw) = prefs_win.as_mut() {
                 pw.sync_external_settings(&settings);
@@ -523,7 +536,7 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
                     | PointerInputKind::CursorSync { .. }
             )
         });
-        if !saw_surviving_move {
+        if !saw_surviving_move && !paw_platform::windows::dialog_pointer_active() {
             if let Some((lx, ly)) = live_pt_on_cur_display {
                 if (lx - last_cursor.0).abs() > 0.25 || (ly - last_cursor.1).abs() > 0.25 {
                     if active_input {
@@ -614,14 +627,14 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
             }
             remote_hit_win.set_visible(false);
             remote_hit_win.release_idle_buffers();
-            audio.release_for_suspend();
+            audio.borrow_mut().release_for_suspend();
             bg_target_alpha_bits = [None; MAX_BG_FX_SLOTS];
             prev_pet_dirty = None;
             prev_pet_rect = None;
             buffers_dirty_on_resume = true;
         }
 
-        audio.poll_lifecycle();
+        audio.borrow_mut().poll_lifecycle();
         if tier != FrameTier::Stopped {
             let mut step_events = filtered_events;
             if was_stopped {
@@ -659,14 +672,14 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
                 );
             }
             for ev in sound_events {
-                audio.trigger(ev);
+                audio.borrow_mut().trigger(ev);
             }
             let sim_now_ms = timeline.sim_clock_ms();
             last_has_speech_bubble = pose.vfx.speech_bubble.is_some();
 
-            let species = resolve_species_str(&settings.species_id);
-            let render_scale = ctrl.get_effective_scale() * 1.3;
-            let ground_world_y = ctrl.y + 8.0 * render_scale;
+            let species = settings.species();
+            let render_scale = ctrl.get_effective_scale() * RENDER_SCALE;
+            let ground_world_y = ctrl.y;
             let plan = layout.plan_frame(
                 &pose,
                 ctrl.facing_angle,
@@ -674,7 +687,7 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
                 ctrl.x,
                 ground_world_y,
                 render_scale,
-                settings.size * 1.3,
+                settings.size * RENDER_SCALE,
                 scale,
                 dt_wall,
                 true,
@@ -715,7 +728,6 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
             opts.surface_origin = (plan.pet_rect.x, plan.pet_rect.y);
             opts.render_world_hit_ticks = plan.render_world_hit_local;
             opts.custom_primary_color = settings.custom_primary_color.as_deref();
-            opts.custom_secondary_color = settings.custom_secondary_color.as_deref();
             opts.custom_eye_color = settings.custom_eye_color.as_deref();
             let rres = renderer.render(&mut pet_buf, &opts);
             let mut dirty_union = rres.tight_bounds;
@@ -827,6 +839,7 @@ pub fn run_windows_desktop_app(open_prefs_on_start: bool) -> Result<(), String> 
                     rh.progress,
                     render_scale,
                     (rh.rect.x, rh.rect.y),
+                    ctrl.facing_angle,
                 );
                 let _ = remote_hit_win.present(
                     epoch,

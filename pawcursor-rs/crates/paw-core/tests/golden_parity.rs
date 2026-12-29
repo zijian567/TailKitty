@@ -1,6 +1,6 @@
 //! M3 Golden Parity & Complete Historical Regression Suite for `paw-core`.
 //! Covers:
-//! - Bit-exact `Mulberry32`, 560 clip poses (`< 1e-6`), 40 8-dir projections (`< 1e-6`), 5 blends (`< 1e-6`)
+//! - Bit-exact `Mulberry32`, 80 clip poses (`< 1e-6`), 40 8-dir projections (`< 1e-6`), 5 blends (`< 1e-6`)
 //! - Full 1,000-frame multi-input `PetController` + `YarnBallPhysics` replay (`< 1e-4` across >=380 snapshots)
 //! - Non-finite rejection (P1-15), exact ES262 `js_round` (P1-05), F4 velocity `<5%` across 50–2000px/s (P1-09)
 //! - Micro-scroll & preemption invariance (P1-10), clock regression across all transients (P1-11)
@@ -13,10 +13,9 @@ use paw_core::rig3d::{
     blend_poses, project_rig_pose, solve_two_bone_ik, unproject_screen_to_local, LimbChain3D,
     RigPose3D, Vec3,
 };
-use paw_core::species::{resolve_species, resolve_species_str};
+use paw_core::species::{BLACK_CAT, BLACK_CAT_ID};
 use paw_core::types::{
     angle_to_direction8, js_round, ActionTriggerId, ClipId, Direction8, Mulberry32, PetSettings,
-    SpeciesId,
 };
 use paw_core::yarn::{YarnBallPhysics, YarnDragMode};
 use serde::Deserialize;
@@ -316,23 +315,22 @@ fn golden_clips_species_projections_and_blends_match_within_1e6() {
         assert!((got - want).abs() <= 1e-15);
     }
 
-    assert_eq!(golden.clip_poses.len(), 560);
+    assert_eq!(golden.clip_poses.len(), 80);
     let dyn_default = ClipEvalDynamics::default();
     let mut max_pose_err = 0.0f64;
     for rec in &golden.clip_poses {
-        let sp = resolve_species_str(&rec.species_id);
+        assert_eq!(rec.species_id, BLACK_CAT_ID);
         let clip = ClipId::from_str(&rec.clip_id).expect("valid clip");
-        let pose = evaluate_clip_pose(clip, rec.phase, sp, &dyn_default);
+        let pose = evaluate_clip_pose(clip, rec.phase, &BLACK_CAT, &dyn_default);
         let err = check_pose(&pose, &rec.pose, 1e-6, &format!("{}:{}:{}", rec.species_id, rec.clip_id, rec.phase));
         max_pose_err = max_pose_err.max(err);
     }
 
     assert_eq!(golden.projections.len(), 40);
-    let orange = resolve_species_str("orange-tabby");
     let mut max_proj_err = 0.0f64;
     for rec in &golden.projections {
         let clip = ClipId::from_str(&rec.clip_id).expect("valid clip");
-        let pose = evaluate_clip_pose(clip, rec.phase, orange, &dyn_default);
+        let pose = evaluate_clip_pose(clip, rec.phase, &BLACK_CAT, &dyn_default);
         let pr = project_rig_pose(&pose, rec.angle_rad, rec.center_x, rec.ground_y, rec.scale);
         let g_head = pr.project_ground(pose.head);
         let g_paw_fl = pr.project_ground(pose.leg_fl.paw);
@@ -358,8 +356,8 @@ fn golden_clips_species_projections_and_blends_match_within_1e6() {
     assert_eq!(golden.blends.len(), 5);
     let mut max_blend_err = 0.0f64;
     for rec in &golden.blends {
-        let a = evaluate_clip_pose(ClipId::from_str(&rec.from_clip).unwrap(), rec.from_phase, orange, &dyn_default);
-        let b = evaluate_clip_pose(ClipId::from_str(&rec.to_clip).unwrap(), rec.to_phase, orange, &dyn_default);
+        let a = evaluate_clip_pose(ClipId::from_str(&rec.from_clip).unwrap(), rec.from_phase, &BLACK_CAT, &dyn_default);
+        let b = evaluate_clip_pose(ClipId::from_str(&rec.to_clip).unwrap(), rec.to_phase, &BLACK_CAT, &dyn_default);
         let blended = blend_poses(&a, &b, rec.u);
         max_blend_err = max_blend_err.max(check_pose(&blended, &rec.pose, 1e-6, &format!("blend:{}", rec.u)));
     }
@@ -461,7 +459,6 @@ fn golden_controller_1000_frame_replay_matches_within_1e4() {
     let mut now_ms = golden.start_now_ms;
     let mut ctrl = PetController::new(420.0, 300.0, golden.seed);
     ctrl.update_settings(PetSettings {
-        species_id: "orange-tabby".to_string(),
         sound_enabled: false,
         idle_sleep_seconds: 1.6,
         ..PetSettings::default()
@@ -507,7 +504,6 @@ fn golden_controller_1000_frame_replay_matches_within_1e4() {
                     }
                     ReplayEvent::Pause { paused } => {
                         ctrl.update_settings(PetSettings {
-                            species_id: "orange-tabby".to_string(),
                             sound_enabled: false,
                             paused: *paused,
                             idle_sleep_seconds: 1.6,
@@ -599,8 +595,7 @@ fn js_round_matches_es262_half_boundaries_and_direction_nan() {
 
 #[test]
 fn historical_kinematics_continuity_grounding_and_yarn_invariants() {
-    let black_cat = resolve_species(SpeciesId::BlackCat);
-    let brown_dog = resolve_species(SpeciesId::BrownDog);
+    let black_cat = &BLACK_CAT;
     let dyn_default = ClipEvalDynamics::default();
 
     // P1-03 & P1-04: spin-and-fall boundaries & Run jump/squash C0/C1 continuity
@@ -619,15 +614,15 @@ fn historical_kinematics_continuity_grounding_and_yarn_invariants() {
         prev = cur;
     }
 
-    // P1-05 & P1-06: blend_poses tail converges at u=1 & Brown Dog idle tail loops seamlessly
+    // P1-05 & P1-06: blend_poses tail converges at u=1 & idle tail loops seamlessly
     let pose_a = evaluate_clip_pose(ClipId::Idle, 0.1, black_cat, &dyn_default);
     let pose_b = evaluate_clip_pose(ClipId::Meow, 0.5, black_cat, &dyn_default);
     let blended = blend_poses(&pose_a, &pose_b, 1.0);
     for i in 0..blended.tail.len() {
         assert!(dist3(blended.tail[i], pose_b.tail[i]) < 1e-6);
     }
-    let t0 = evaluate_clip_pose(ClipId::Idle, 0.0, brown_dog, &dyn_default);
-    let t1 = evaluate_clip_pose(ClipId::Idle, 1.0, brown_dog, &dyn_default);
+    let t0 = evaluate_clip_pose(ClipId::Idle, 0.0, black_cat, &dyn_default);
+    let t1 = evaluate_clip_pose(ClipId::Idle, 1.0, black_cat, &dyn_default);
     assert!(dist3(*t0.tail.last().unwrap(), *t1.tail.last().unwrap()) < 0.01);
 
     // P1-07: project_ground keeps shadow glued to floor regardless of jump_elevation
@@ -640,30 +635,28 @@ fn historical_kinematics_continuity_grounding_and_yarn_invariants() {
     assert!((proj_base.chest.sy - proj_jump.chest.sy).abs() > 10.0);
 
     // P1-02: Walk stance paws marked grounded stay planted on y <= 0.15
-    for sp in [black_cat, brown_dog] {
-        let mut grounded_samples = 0usize;
-        let mut at_least_two = 0usize;
-        for i in 0..100 {
-            let p = evaluate_clip_pose(ClipId::Walk, (i as f64) / 100.0, sp, &dyn_default);
-            let mut cnt = 0usize;
-            for (g, paw) in [
-                (p.grounded.fl, p.leg_fl.paw),
-                (p.grounded.fr, p.leg_fr.paw),
-                (p.grounded.bl, p.leg_bl.paw),
-                (p.grounded.br, p.leg_br.paw),
-            ] {
-                if g {
-                    cnt += 1;
-                    grounded_samples += 1;
-                    assert!(paw.y <= 0.15);
-                }
-            }
-            if cnt >= 2 {
-                at_least_two += 1;
+    let mut grounded_samples = 0usize;
+    let mut at_least_two = 0usize;
+    for i in 0..100 {
+        let p = evaluate_clip_pose(ClipId::Walk, (i as f64) / 100.0, black_cat, &dyn_default);
+        let mut cnt = 0usize;
+        for (g, paw) in [
+            (p.grounded.fl, p.leg_fl.paw),
+            (p.grounded.fr, p.leg_fr.paw),
+            (p.grounded.bl, p.leg_bl.paw),
+            (p.grounded.br, p.leg_br.paw),
+        ] {
+            if g {
+                cnt += 1;
+                grounded_samples += 1;
+                assert!(paw.y <= 0.15);
             }
         }
-        assert!(grounded_samples > 200 && at_least_two >= 85);
+        if cnt >= 2 {
+            at_least_two += 1;
+        }
     }
+    assert!(grounded_samples > 200 && at_least_two >= 85);
 
     // P2-12: Degenerate tiny bones & NaN squash must not panic or produce NaN
     let tiny_ik = solve_two_bone_ik(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, -5.0, 0.0), 0.1, 0.1, -1.0);
@@ -1079,7 +1072,7 @@ fn scroll_clock_regression_pause_isolation_and_lifecycle_invariants() {
         }
     }
 
-    // P1-R2-05: Queued far clicks & rapid clicks MUST NOT survive replacement actions (Scroll, Move, Rest)!
+    // P1-R2-05: Distant clicks & rapid clicks MUST NOT survive replacement actions (Scroll, Move, Rest)!
     for replacement in [ActionTriggerId::Scroll, ActionTriggerId::Move, ActionTriggerId::Rest] {
         let mut qc = PetController::new(400.0, 300.0, 1);
         qc.on_mouse_down(2, 490.0, 300.0, 5000.0);
@@ -1089,7 +1082,7 @@ fn scroll_clock_regression_pause_isolation_and_lifecycle_invariants() {
             assert_ne!(
                 qc.get_active_clip(),
                 ClipId::RightPaw,
-                "Queued far right-click survived replacement {replacement:?} at frame {f}"
+                "Distant right-click survived replacement {replacement:?} at frame {f}"
             );
         }
     }
@@ -1344,4 +1337,39 @@ fn scroll_clock_regression_pause_isolation_and_lifecycle_invariants() {
             assert_eq!(t, want_t, "P1-R3-02 sleep-wake timing diverged at {hz}Hz: {:?}", verdicts);
         }
     }
+}
+
+#[test]
+fn old_settings_keep_every_option_except_the_profile_id() {
+    let settings = PetSettings {
+        custom_primary_color: Some("#132133".into()),
+        custom_secondary_color: Some("#9C4A12".into()),
+        custom_eye_color: Some("#FA8333".into()),
+        size: 1.8,
+        follow_speed: 1.2,
+        follow_distance: 25.0,
+        sound_enabled: false,
+        volume: 0.4,
+        paused: true,
+        show_pointer_dot: true,
+        show_bones: true,
+        idle_sleep_seconds: 4.0,
+        language: "zh".into(),
+        ..PetSettings::default()
+    };
+    let mut json = serde_json::to_value(&settings).unwrap();
+    assert_eq!(json["speciesId"], BLACK_CAT_ID);
+    assert_eq!(json.as_object().unwrap().len(), 14);
+    json["speciesId"] = "legacy-profile".into();
+    let restored: PetSettings = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(restored, settings);
+    json.as_object_mut().unwrap().remove("speciesId");
+    assert_eq!(serde_json::from_value::<PetSettings>(json).unwrap(), settings);
+
+    let mut controller = PetController::new(420.0, 300.0, 1);
+    controller.update_settings(PetSettings {
+        species_id: "legacy-profile".into(),
+        ..settings.clone()
+    });
+    assert_eq!(controller.settings, settings);
 }

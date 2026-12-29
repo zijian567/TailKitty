@@ -1,9 +1,9 @@
 //! Crisp zero-font-dependency vector glyphs & geometric primitives for `tiny-skia`:
-//! - Speech bubble vocal glyphs (`MEOW`, `WOOF`, `ARF`, `YAP`, `PEEP`, `THUMP`, `!`, plus full A-Z & 0-9)
+//! - Speech bubble vocal glyphs for the meow and custom labels
 //! - Sleep `Z` / `z` vector glyphs
-//! - Hearts, 5-point stars, Archimedean spiral eyes, capsules, rotated ellipses & elliptical arcs.
+//! - Hearts, 5-point stars, rotated ellipses & elliptical arcs.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI};
 use tiny_skia::{Color, Path, PathBuilder};
 
 /// Strictly parses valid ASCII CSS hex colors (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`).
@@ -158,73 +158,6 @@ pub fn build_elliptical_arc_path(
     pb.finish()
 }
 
-/// Builds a rounded variable-radius capsule matching `drawCapsulePath` in `stickerRenderer.ts`.
-pub fn build_capsule_path(
-    ax: f32,
-    ay: f32,
-    bx: f32,
-    by: f32,
-    ra: f32,
-    rb: f32,
-) -> Option<Path> {
-    let dx = bx - ax;
-    let dy = by - ay;
-    let dist = dx.hypot(dy);
-    if dist < 0.4 {
-        return build_circle_path(ax, ay, ra.max(rb));
-    }
-    let angle = dy.atan2(dx);
-    let sin_diff = ((ra - rb) / dist).clamp(-0.98, 0.98);
-    let offset = sin_diff.asin();
-
-    let a_start = angle + FRAC_PI_2 - offset;
-    let a_end = angle - FRAC_PI_2 + offset;
-    let b_start = angle - FRAC_PI_2 + offset;
-    let b_end = angle + FRAC_PI_2 - offset;
-
-    // Normalize clockwise sweeps (`anticlockwise = false` in Canvas2D means increasing angle!)
-    let mut a_sweep = a_end - a_start;
-    while a_sweep <= 0.0 {
-        a_sweep += TAU;
-    }
-    let mut b_sweep = b_end - b_start;
-    while b_sweep <= 0.0 {
-        b_sweep += TAU;
-    }
-
-    let mut pb = PathBuilder::new();
-    let append_arc = |pb: &mut PathBuilder, cx: f32, cy: f32, r: f32, start: f32, sweep: f32, first: bool| {
-        let segs = ((sweep / FRAC_PI_2).ceil() as usize).clamp(1, 8);
-        let dt = sweep / (segs as f32);
-        let k = (4.0 / 3.0) * (dt * 0.25).tan();
-        let mut a0 = start;
-        if first {
-            pb.move_to(cx + r * a0.cos(), cy + r * a0.sin());
-        } else {
-            pb.line_to(cx + r * a0.cos(), cy + r * a0.sin());
-        }
-        for _ in 0..segs {
-            let a1 = a0 + dt;
-            let (c0, s0) = (a0.cos(), a0.sin());
-            let (c1, s1) = (a1.cos(), a1.sin());
-            pb.cubic_to(
-                cx + r * (c0 - k * s0),
-                cy + r * (s0 + k * c0),
-                cx + r * (c1 + k * s1),
-                cy + r * (s1 - k * c1),
-                cx + r * c1,
-                cy + r * s1,
-            );
-            a0 = a1;
-        }
-    };
-
-    append_arc(&mut pb, ax, ay, ra, a_start, a_sweep, true);
-    append_arc(&mut pb, bx, by, rb, b_start, b_sweep, false);
-    pb.close();
-    pb.finish()
-}
-
 pub fn build_heart_path(x: f32, y: f32, r: f32) -> Option<Path> {
     let mut pb = PathBuilder::new();
     pb.move_to(x, y + r * 0.72);
@@ -248,10 +181,10 @@ pub fn build_heart_path(x: f32, y: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
-pub fn build_five_point_star_path(x: f32, y: f32, r: f32) -> Option<Path> {
+pub(crate) fn star_with_inner_radius(x: f32, y: f32, outer: f32, inner: f32) -> Option<Path> {
     let mut pb = PathBuilder::new();
     for i in 0..10 {
-        let rad = if i % 2 == 0 { r } else { r * 0.44 };
+        let rad = if i % 2 == 0 { outer } else { inner };
         let a = -FRAC_PI_2 + (i as f32) * (PI / 5.0);
         let px = x + a.cos() * rad;
         let py = y + a.sin() * rad;
@@ -262,31 +195,6 @@ pub fn build_five_point_star_path(x: f32, y: f32, r: f32) -> Option<Path> {
         }
     }
     pb.close();
-    pb.finish()
-}
-
-pub fn build_spiral_eye_path(
-    cx: f32,
-    cy: f32,
-    max_r: f32,
-    phase: f32,
-    foreshorten: f32,
-) -> Option<Path> {
-    let turns = 2.15f32;
-    let steps = 28usize;
-    let mut pb = PathBuilder::new();
-    for i in 0..=steps {
-        let t = (i as f32) / (steps as f32);
-        let a = phase + t * turns * TAU;
-        let r = t * max_r;
-        let px = cx + a.cos() * r * foreshorten;
-        let py = cy + a.sin() * r;
-        if i == 0 {
-            pb.move_to(px, py);
-        } else {
-            pb.line_to(px, py);
-        }
-    }
     pb.finish()
 }
 
@@ -316,8 +224,7 @@ fn glyph_advance_ratio(ch: char) -> f32 {
     }
 }
 
-/// Builds centered geometric vector strokes for speech bubbles (`MEOW!`, `WOOF!`, `ARF!`, `YAP!`,
-/// `PEEP!`, `THUMP!`) and floating sleep `Z`/`z` glyphs! Stroke with round caps & joins.
+/// Builds centered vector strokes for speech bubbles and floating sleep `Z`/`z` glyphs! Stroke with round caps & joins.
 pub fn build_vector_label_path(text: &str, cx: f32, cy: f32, cap_height: f32) -> Option<Path> {
     if text.is_empty() {
         return None;
@@ -389,7 +296,12 @@ pub fn build_vector_label_path(text: &str, cx: f32, cy: f32, cap_height: f32) ->
                 pb.line_to(x0, top);
                 pb.line_to(x0 + w * 0.68, top);
                 pb.quad_to(x1 + w * 0.08, top, x1, top + cap_height * 0.26);
-                pb.quad_to(x1, mid + cap_height * 0.04, x0 + w * 0.65, mid + cap_height * 0.04);
+                pb.quad_to(
+                    x1,
+                    mid + cap_height * 0.04,
+                    x0 + w * 0.65,
+                    mid + cap_height * 0.04,
+                );
                 pb.line_to(x0, mid + cap_height * 0.04);
                 pb.move_to(x0 + w * 0.56, mid + cap_height * 0.04);
                 pb.line_to(x1, bot);
@@ -408,7 +320,12 @@ pub fn build_vector_label_path(text: &str, cx: f32, cy: f32, cap_height: f32) ->
                 pb.line_to(x0, top);
                 pb.line_to(x0 + w * 0.68, top);
                 pb.quad_to(x1 + w * 0.08, top, x1, top + cap_height * 0.26);
-                pb.quad_to(x1, mid + cap_height * 0.06, x0 + w * 0.65, mid + cap_height * 0.06);
+                pb.quad_to(
+                    x1,
+                    mid + cap_height * 0.06,
+                    x0 + w * 0.65,
+                    mid + cap_height * 0.06,
+                );
                 pb.line_to(x0, mid + cap_height * 0.06);
                 any = true;
             }
@@ -507,7 +424,12 @@ pub fn build_vector_label_path(text: &str, cx: f32, cy: f32, cap_height: f32) ->
                 pb.quad_to(x1, mid, x0 + w * 0.6, mid);
                 pb.line_to(x0, mid);
                 pb.move_to(x0 + w * 0.58, mid);
-                pb.quad_to(x1 * 0.98 + x0 * 0.02, mid, x1 * 0.98 + x0 * 0.02, top + cap_height * 0.22);
+                pb.quad_to(
+                    x1 * 0.98 + x0 * 0.02,
+                    mid,
+                    x1 * 0.98 + x0 * 0.02,
+                    top + cap_height * 0.22,
+                );
                 pb.quad_to(x1 * 0.98 + x0 * 0.02, top, x0 + w * 0.58, top);
                 pb.line_to(x0, top);
                 any = true;
@@ -595,7 +517,14 @@ pub fn build_vector_label_path(text: &str, cx: f32, cy: f32, cap_height: f32) ->
             '6' => {
                 pb.move_to(x1 - w * 0.1, top + cap_height * 0.12);
                 pb.quad_to(x0, top, x0, mid + cap_height * 0.18);
-                add_ellipse_rot(&mut pb, xm, mid + cap_height * 0.22, w * 0.46, cap_height * 0.28, 0.0);
+                add_ellipse_rot(
+                    &mut pb,
+                    xm,
+                    mid + cap_height * 0.22,
+                    w * 0.46,
+                    cap_height * 0.28,
+                    0.0,
+                );
                 any = true;
             }
             '7' => {
@@ -605,19 +534,45 @@ pub fn build_vector_label_path(text: &str, cx: f32, cy: f32, cap_height: f32) ->
                 any = true;
             }
             '8' => {
-                add_ellipse_rot(&mut pb, xm, top + cap_height * 0.24, w * 0.4, cap_height * 0.24, 0.0);
-                add_ellipse_rot(&mut pb, xm, bot - cap_height * 0.26, w * 0.46, cap_height * 0.26, 0.0);
+                add_ellipse_rot(
+                    &mut pb,
+                    xm,
+                    top + cap_height * 0.24,
+                    w * 0.4,
+                    cap_height * 0.24,
+                    0.0,
+                );
+                add_ellipse_rot(
+                    &mut pb,
+                    xm,
+                    bot - cap_height * 0.26,
+                    w * 0.46,
+                    cap_height * 0.26,
+                    0.0,
+                );
                 any = true;
             }
             '9' => {
-                add_ellipse_rot(&mut pb, xm, top + cap_height * 0.26, w * 0.46, cap_height * 0.26, 0.0);
+                add_ellipse_rot(
+                    &mut pb,
+                    xm,
+                    top + cap_height * 0.26,
+                    w * 0.46,
+                    cap_height * 0.26,
+                    0.0,
+                );
                 pb.move_to(x1, top + cap_height * 0.26);
                 pb.quad_to(x1, bot, x0 + w * 0.12, bot - cap_height * 0.08);
                 any = true;
             }
             '?' => {
                 pb.move_to(x0 + w * 0.12, top + cap_height * 0.2);
-                pb.quad_to(xm, top - cap_height * 0.06, x1 - w * 0.08, top + cap_height * 0.22);
+                pb.quad_to(
+                    xm,
+                    top - cap_height * 0.06,
+                    x1 - w * 0.08,
+                    top + cap_height * 0.22,
+                );
                 pb.quad_to(x1 - w * 0.08, mid, xm, mid + cap_height * 0.08);
                 pb.line_to(xm, bot - cap_height * 0.32);
                 pb.move_to(xm, bot - cap_height * 0.08);

@@ -6,7 +6,7 @@
     name="space.aimouse.pawcursor"
     type="win32"
   />
-  <description>PawCursor v2 Native Desktop Pet</description>
+  <description>TailKitty v2 Native Desktop Pet</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity

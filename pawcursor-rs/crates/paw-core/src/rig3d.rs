@@ -43,13 +43,6 @@ pub struct ProjectedPoint {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct ProjectedNormal {
-    pub depth: f64,
-    pub sx: f64,
-    pub sy: f64,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ProjectedHeadPoint {
     pub pt: ProjectedPoint,
     pub normal_depth: f64,
@@ -179,7 +172,14 @@ pub struct RigPose3D {
     pub mouth_open: f64,
     pub ball_curl: f64,
     pub roll_pitch: f64,
+    /// Signed side roll. The sign selects which shoulder touches down first.
     pub belly_up: f64,
+    /// Compression through the spin, shoulder impact and recovery.
+    pub tumble_brace: f64,
+    /// The raised hind pad curls on the first rebound, before the regular kicks.
+    pub tumble_rebound: f64,
+    /// The head straightens after the shoulder roll, then blends back to idle.
+    pub tumble_recovery: f64,
     pub spin_yaw_offset: f64,
     pub jump_elevation: f64,
     pub squash_y: f64,
@@ -204,7 +204,7 @@ pub struct ProjectedRig {
     pub leg_fr: ProjectedLimb,
     pub leg_bl: ProjectedLimb,
     pub leg_br: ProjectedLimb,
-    // Projection transform parameters for `project_local`, `project_ground`, `project_normal`, `project_head_local`
+    // Projection transform parameters for `project_local`, `project_ground`, `project_head_local`
     cos_a: f64,
     sin_a: f64,
     cos_roll_p: f64,
@@ -233,7 +233,7 @@ impl ProjectedRig {
         let mut y = p.y * self.sy_factor - pivot_y;
         let mut z = p.z * self.s_xz_factor;
 
-        if self.belly_up > 0.001 {
+        if self.belly_up.abs() > 0.001 {
             let rx = x * self.cos_belly - y * self.sin_belly;
             let ry = x * self.sin_belly + y * self.cos_belly;
             x = rx;
@@ -273,36 +273,6 @@ impl ProjectedRig {
     pub fn project_ground(&self, p: Vec3) -> ProjectedPoint {
         let tv = self.transform_body_vec(p);
         self.project_raw(Vec3::new(tv.x, 0.0, tv.z))
-    }
-
-    pub fn project_normal(&self, n: Vec3) -> ProjectedNormal {
-        let mut x = n.x;
-        let mut y = n.y;
-        let mut z = n.z;
-        if self.belly_up > 0.001 {
-            let rx = x * self.cos_belly - y * self.sin_belly;
-            let ry = x * self.sin_belly + y * self.cos_belly;
-            x = rx;
-            y = ry;
-        }
-        if self.roll_angle.abs() > 0.001 {
-            let ry = y * self.cos_roll_p - z * self.sin_roll_p;
-            let rz = y * self.sin_roll_p + z * self.cos_roll_p;
-            y = ry;
-            z = rz;
-        }
-        let len_raw = hypot3(x, y, z);
-        let len = if len_raw == 0.0 { 1.0 } else { len_raw };
-        let wx = (z / len) * self.cos_a - (x / len) * self.sin_a;
-        let wz = (z / len) * self.sin_a + (x / len) * self.cos_a;
-        let wy = y / len;
-        let cp = cos_pitch();
-        let sp = sin_pitch();
-        ProjectedNormal {
-            depth: wz * cp + wy * sp,
-            sx: wx,
-            sy: wz * sp - wy * cp,
-        }
     }
 
     pub fn project_head_local(&self, hx: f64, hy: f64, hz: f64) -> ProjectedHeadPoint {
@@ -381,26 +351,6 @@ pub fn lerp_vec3(a: Vec3, b: Vec3, t: f64) -> Vec3 {
 pub fn quintic_blend_factor(u_raw: f64) -> f64 {
     let u = u_raw.clamp(0.0, 1.0);
     u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
-}
-
-#[inline]
-pub fn eval_quad_bezier_3d(a: Vec3, b: Vec3, c: Vec3, t: f64) -> Vec3 {
-    let mt = 1.0 - t;
-    Vec3::new(
-        mt * mt * a.x + 2.0 * mt * t * b.x + t * t * c.x,
-        mt * mt * a.y + 2.0 * mt * t * b.y + t * t * c.y,
-        mt * mt * a.z + 2.0 * mt * t * b.z + t * t * c.z,
-    )
-}
-
-pub fn eval_quad_bezier_tangent_3d(a: Vec3, b: Vec3, c: Vec3, t: f64) -> Vec3 {
-    let mt = 1.0 - t;
-    let tx = 2.0 * mt * (b.x - a.x) + 2.0 * t * (c.x - b.x);
-    let ty = 2.0 * mt * (b.y - a.y) + 2.0 * t * (c.y - b.y);
-    let tz = 2.0 * mt * (b.z - a.z) + 2.0 * t * (c.z - b.z);
-    let len_raw = hypot3(tx, ty, tz);
-    let len = if len_raw == 0.0 { 1.0 } else { len_raw };
-    Vec3::new(tx / len, ty / len, tz / len)
 }
 
 pub fn solve_two_bone_ik(
@@ -545,6 +495,9 @@ pub fn blend_poses(a: &RigPose3D, b: &RigPose3D, u_raw: f64) -> RigPose3D {
         ball_curl: lerp_n(a.ball_curl, b.ball_curl),
         roll_pitch: lerp_angle_shortest(a.roll_pitch, b.roll_pitch, s),
         belly_up: lerp_n(a.belly_up, b.belly_up),
+        tumble_brace: lerp_n(a.tumble_brace, b.tumble_brace),
+        tumble_rebound: lerp_n(a.tumble_rebound, b.tumble_rebound),
+        tumble_recovery: lerp_n(a.tumble_recovery, b.tumble_recovery),
         spin_yaw_offset: lerp_angle_shortest(a.spin_yaw_offset, b.spin_yaw_offset, s),
         jump_elevation: lerp_n(a.jump_elevation, b.jump_elevation),
         squash_y: lerp_n(a.squash_y, b.squash_y),

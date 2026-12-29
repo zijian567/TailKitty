@@ -41,19 +41,21 @@ use windows::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, GetDpiForMonitor, GetThreadDpiAwarenessContext,
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetCapture, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+};
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
     RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowLongW, IsDialogMessageW, PeekMessageW,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowLongW, IsChild, IsDialogMessageW, PeekMessageW,
     RegisterClassW, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, UpdateLayeredWindowIndirect, WindowFromPoint, DEVICE_NOTIFY_WINDOW_HANDLE,
     GWLP_USERDATA, GWL_EXSTYLE, HWND_MESSAGE, HWND_TOPMOST, MSG, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, PM_REMOVE, RI_MOUSE_WHEEL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, PM_REMOVE, RI_MOUSE_HWHEEL,
+    RI_MOUSE_WHEEL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
     UPDATELAYEREDWINDOWINFO, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_INPUT,
     WM_NCDESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -100,6 +102,72 @@ thread_local! {
     /// Posting-time `(msg.pt.x, msg.pt.y, msg.time, pump_anchor_now_ms, pump_anchor_tick)` captured
     /// from Win32 `MSG` immediately before `DispatchMessageW` (`P1-R2-01B`, `P1-R5-04`)!
     static CURRENT_DISPATCH_MSG_META: Cell<Option<(i32, i32, u32, f64, u32)>> = const { Cell::new(None) };
+    static DIALOG_POINTER: Cell<DialogPointer> = Cell::new(DialogPointer::default());
+}
+
+// Each RAWMOUSE button has adjacent down/up bits (0/1 through 8/9).
+const BUTTON_DOWNS: u16 = 0x0155;
+const DIALOG_ACTIONS: u16 = BUTTON_DOWNS | (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) as u16;
+
+#[derive(Default, Clone, Copy)]
+struct DialogPointer {
+    window: Option<HWND>,
+    held: u16,
+    filtered: bool,
+}
+
+impl DialogPointer {
+    fn begin_pump(&mut self, window: Option<HWND>) {
+        if self.window != window {
+            self.held = 0;
+        }
+        self.window = window;
+        self.filtered = false;
+    }
+
+    /// Own drags by their down event, even if a slider leaves the dialog.
+    /// Always forward releases, including those packed with a wheel or move.
+    fn filter(&mut self, flags: u16, targeted: bool) -> (u16, bool) {
+        let downs = flags & BUTTON_DOWNS;
+        // A fresh press supersedes a missed release for that button.
+        self.held &= !downs;
+        if targeted {
+            self.held |= downs;
+        }
+        let suppress_motion = targeted || self.held != 0;
+        self.held &= !((flags >> 1) & BUTTON_DOWNS);
+        self.filtered |= suppress_motion;
+        let forwarded = if targeted {
+            flags & !DIALOG_ACTIONS
+        } else {
+            flags
+        };
+        (forwarded, suppress_motion)
+    }
+}
+
+/// Prevent the live cursor fallback from replaying a filtered control drag.
+pub fn dialog_pointer_active() -> bool {
+    let state = DIALOG_POINTER.get();
+    state.held != 0 || state.filtered
+}
+
+fn filter_dialog_input(flags: u16, point: Option<POINT>) -> (u16, bool) {
+    let Some(dialog) = DIALOG_POINTER.get().window else {
+        return (flags, false);
+    };
+    // Use the receiving control or the topmost window at the message point.
+    // The preferences window can be covered, moved, or closed before draining.
+    let owns = |hwnd: HWND| {
+        !hwnd.is_invalid() && (hwnd == dialog || unsafe { IsChild(dialog, hwnd) }.as_bool())
+    };
+    let targeted = owns(unsafe { GetCapture() })
+        || (flags & DIALOG_ACTIONS != 0
+            && point.is_some_and(|pt| owns(unsafe { WindowFromPoint(pt) })));
+    let mut state = DIALOG_POINTER.get();
+    let result = state.filter(flags, targeted);
+    DIALOG_POINTER.set(state);
+    result
 }
 
 /// Initializes the single shared monotonic Windows clock anchor BEFORE input or simulation starts (P1-R2-01!).
@@ -388,13 +456,6 @@ pub enum WindowsBroadcastEvent {
     SessionConnected,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WindowsStampedBroadcast {
-    pub seq: u64,
-    pub ts_ms: f64,
-    pub event: WindowsBroadcastEvent,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct WinClickThroughVerification {
     pub attempted: u64,
@@ -438,6 +499,9 @@ pub fn drain_lifecycle_state() -> LifecycleChannelState {
 /// - Refreshes `(anchor_now_ms, anchor_tick)` whenever `msg.time` advances past `anchor_tick` so
 ///   pump overruns preserve distinct posting chronology (`P1-R9-01` Counterexample B).
 pub fn pump_windows_messages_with_dialog(dialog_hwnd: Option<HWND>) -> u64 {
+    let mut pointer = DIALOG_POINTER.get();
+    pointer.begin_pump(dialog_hwnd.filter(|h| !h.is_invalid()));
+    DIALOG_POINTER.set(pointer);
     let mut pumped = 0u64;
     let mut anchor_now_ms = windows_monotonic_ms();
     let mut anchor_tick = unsafe { GetTickCount() };
@@ -465,6 +529,21 @@ pub fn pump_windows_messages_with_dialog(dialog_hwnd: Option<HWND>) -> u64 {
             }
             pumped += 1;
         }
+    }
+    // Reconcile missed releases only after replaying all historical packets.
+    let mut pointer = DIALOG_POINTER.get();
+    if pointer.held != 0 {
+        for (i, key) in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+            .into_iter()
+            .enumerate()
+        {
+            let down = 1u16 << (2 * i);
+            if pointer.held & down != 0 && unsafe { GetAsyncKeyState(key.0 as i32) } >= 0 {
+                pointer.held &= !down;
+                pointer.filtered = true;
+            }
+        }
+        DIALOG_POINTER.set(pointer);
     }
     pumped
 }
@@ -575,7 +654,19 @@ unsafe extern "system" fn raw_input_wnd_proc(
         );
         if read != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
             let mouse = raw.data.mouse;
-            let btn_flags = mouse.Anonymous.Anonymous.usButtonFlags;
+            let meta = CURRENT_DISPATCH_MSG_META.get();
+            let point = match meta {
+                Some((x, y, ..)) => Some(POINT { x, y }),
+                None => {
+                    let mut pt = POINT::default();
+                    GetCursorPos(&mut pt).ok().map(|_| pt)
+                }
+            };
+            let (btn_flags, suppress_motion) =
+                filter_dialog_input(mouse.Anonymous.Anonymous.usButtonFlags, point);
+            if suppress_motion && btn_flags == 0 {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             let wheel_delta = if (btn_flags as u32 & RI_MOUSE_WHEEL) != 0 {
                 mouse.Anonymous.Anonymous.usButtonData as i16
             } else {
@@ -589,37 +680,30 @@ unsafe extern "system" fn raw_input_wnd_proc(
             let is_primary_button_down = (btn_flags & 0x0001) != 0;
             // P1-R2-01B, P1-R5-04, P1-R9-03, P2-R10-01, P2-R11-01: Preserve exact Win32 MSG posting-time
             // coordinates & mapped timestamp; pin primary `LeftDown` into the non-evictable boundary slot!
-            let (cursor_x, cursor_y, cursor_pos_valid, timestamp_ms) =
-                match CURRENT_DISPATCH_MSG_META.with(|c| c.get()) {
-                    Some((mx, my, mtime, anchor_now, anchor_tick)) => (
-                        mx,
-                        my,
-                        true,
-                        if is_primary_button_down {
-                            msg_time_to_monotonic_ms_boundary(mtime, anchor_now, anchor_tick)
-                        } else if is_button_transition {
-                            msg_time_to_monotonic_ms_pinned(mtime, anchor_now, anchor_tick)
-                        } else {
-                            msg_time_to_monotonic_ms_anchor(mtime, anchor_now, anchor_tick)
-                        },
-                    ),
-                    None => {
-                        let mut pt = POINT::default();
-                        let ok = GetCursorPos(&mut pt).is_ok();
-                        (pt.x, pt.y, ok, windows_event_clock_ms())
+            let timestamp_ms = match meta {
+                Some((_, _, mtime, anchor_now, anchor_tick)) => {
+                    if is_primary_button_down {
+                        msg_time_to_monotonic_ms_boundary(mtime, anchor_now, anchor_tick)
+                    } else if is_button_transition {
+                        msg_time_to_monotonic_ms_pinned(mtime, anchor_now, anchor_tick)
+                    } else {
+                        msg_time_to_monotonic_ms_anchor(mtime, anchor_now, anchor_tick)
                     }
-                };
+                }
+                None => windows_event_clock_ms(),
+            };
+            let cursor = point.unwrap_or_default();
             let capture_seq = next_windows_capture_seq();
             if let Ok(mut q) = raw_input_queue().lock() {
                 q.push(
                     WindowsRawMouseEvent {
                         timestamp_ms,
                         capture_seq,
-                        cursor_x,
-                        cursor_y,
-                        cursor_pos_valid,
-                        delta_x: mouse.lLastX,
-                        delta_y: mouse.lLastY,
+                        cursor_x: cursor.x,
+                        cursor_y: cursor.y,
+                        cursor_pos_valid: point.is_some(),
+                        delta_x: if suppress_motion { 0 } else { mouse.lLastX },
+                        delta_y: if suppress_motion { 0 } else { mouse.lLastY },
                         button_flags: btn_flags,
                         wheel_delta,
                     },
@@ -1466,5 +1550,54 @@ impl NativeOverlayWindow for WinLayeredOverlayWindow {
 
     fn telemetry(&self) -> PresenterTelemetry {
         self.telemetry
+    }
+}
+
+#[cfg(test)]
+mod dialog_pointer_tests {
+    use super::*;
+
+    #[test]
+    fn slider_drag_suppresses_motion_outside_dialog_through_release() {
+        let mut pointer = DialogPointer::default();
+        pointer.begin_pump(Some(HWND_MESSAGE));
+        assert_eq!(pointer.filter(1, true), (0, true));
+        pointer.begin_pump(Some(HWND_MESSAGE));
+        assert_eq!(pointer.filter(0, false), (0, true));
+        assert_eq!(pointer.filter(2, false), (2, true));
+        assert!(pointer.filtered);
+        pointer.begin_pump(Some(HWND_MESSAGE));
+        assert_eq!(pointer.filter(0, false), (0, false));
+        assert!(!pointer.filtered);
+    }
+
+    #[test]
+    fn dialog_wheel_packets_keep_all_button_releases() {
+        let mut pointer = DialogPointer::default();
+        let wheels = (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) as u16;
+        for i in 0..5 {
+            let down = 1u16 << (2 * i);
+            let up = down << 1;
+            assert_eq!(pointer.filter(down | wheels, true), (0, true));
+            assert_eq!(pointer.filter(up | wheels, true), (up, true));
+            assert_eq!(pointer.held, 0);
+        }
+        let ups = BUTTON_DOWNS << 1;
+        assert_eq!(pointer.filter(DIALOG_ACTIONS | ups, true), (ups, true));
+        assert_eq!(pointer.held, 0);
+    }
+
+    #[test]
+    fn desktop_clicks_and_wheels_survive_a_lost_dialog_release_or_close() {
+        let mut pointer = DialogPointer::default();
+        pointer.begin_pump(Some(HWND_MESSAGE));
+        assert_eq!(pointer.filter(1, true), (0, true));
+        assert_eq!(pointer.filter(1, false), (1, false));
+        assert_eq!(pointer.filter(2, false), (2, false));
+        let wheel = RI_MOUSE_WHEEL as u16;
+        assert_eq!(pointer.filter(wheel, false), (wheel, false));
+        assert_eq!(pointer.filter(1, true), (0, true));
+        pointer.begin_pump(None);
+        assert_eq!(pointer.filter(0, false), (0, false));
     }
 }

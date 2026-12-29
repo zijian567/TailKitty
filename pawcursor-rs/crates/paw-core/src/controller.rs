@@ -6,10 +6,10 @@
 
 use crate::clips::{evaluate_clip_pose, ClipEvalDynamics};
 use crate::rig3d::{
-    blend_poses, lerp_vec3, quintic_blend_factor, rotate_head_point, solve_two_bone_ik,
+    blend_poses, lerp_vec3, quintic_blend_factor, rotate_head_point, sin_pitch, solve_two_bone_ik,
     unproject_screen_to_local, PawSide, RigPose3D, SpeechBubbleVfx, Vec3,
 };
-use crate::species::{resolve_species_str, SpeciesProfile};
+use crate::species::{SpeciesProfile, BLACK_CAT, RENDER_SCALE};
 use crate::types::{
     angle_to_direction8, ActionTriggerId, ClipId, Direction8, Mulberry32, PetSettings, TAU,
 };
@@ -60,6 +60,79 @@ fn step_critical_spring(pos: f64, vel: f64, target: f64, omega: f64, dt: f64) ->
     (next_pos, next_vel)
 }
 
+/// Restore the authored link lengths after mixing two chains with different tangents.
+/// Read each original tangent before overwriting its endpoint, so an adjusted link
+/// cannot pull its successor back toward the old, shorter chain.
+fn restore_cat_tail(pose: &mut RigPose3D, length: f64) {
+    let stride = length / (pose.tail.len() - 1) as f64;
+    let mut previous = pose.tail[0];
+    let mut root = previous;
+    let mut tangent = Vec3::new(0.0, 0.0, -stride);
+    for point in &mut pose.tail[1..] {
+        let dx = point.x - previous.x;
+        let dy = point.y - previous.y;
+        let dz = point.z - previous.z;
+        previous = *point;
+        let norm = (dx * dx + dy * dy + dz * dz).sqrt();
+        if norm > 1e-8 {
+            let k = stride / norm;
+            tangent = Vec3::new(dx * k, dy * k, dz * k);
+        }
+        *point = Vec3::new(root.x + tangent.x, root.y + tangent.y, root.z + tangent.z);
+        root = *point;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundGroup {
+    Interaction,
+    Character,
+}
+
+/// User-facing sounds. A drag starts with a rub and ends with a drop, both
+/// of which must obey the same switch, level and cancellation boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundKind {
+    Click,
+    Scroll,
+    Drag,
+    Meow,
+    Purr,
+    Dizzy,
+}
+
+impl SoundKind {
+    pub const ALL: [Self; 6] = [
+        Self::Click, Self::Scroll, Self::Drag, Self::Meow, Self::Purr, Self::Dizzy,
+    ];
+
+    pub const fn group(self) -> SoundGroup {
+        match self {
+            Self::Click | Self::Scroll | Self::Drag => SoundGroup::Interaction,
+            Self::Meow | Self::Purr | Self::Dizzy => SoundGroup::Character,
+        }
+    }
+
+    /// A representative live event for the preview buttons and sliders.
+    pub const fn event(self) -> SoundEvent {
+        self.event_for(&BLACK_CAT)
+    }
+
+    pub const fn event_for(self, species: &SpeciesProfile) -> SoundEvent {
+        match self {
+            Self::Click => SoundEvent::PawTap { side: PawSide::Left },
+            Self::Scroll => SoundEvent::Roll,
+            Self::Drag => SoundEvent::YarnRub,
+            Self::Meow => SoundEvent::Vocal {
+                pitch_factor: species.vocal_pitch_factor,
+                quiet: false,
+            },
+            Self::Purr => SoundEvent::Purr { duration_sec: 1.3 },
+            Self::Dizzy => SoundEvent::Dizzy,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SoundEvent {
     Vocal { pitch_factor: f64, quiet: bool },
@@ -69,6 +142,23 @@ pub enum SoundEvent {
     Roll,
     YarnRub,
     YarnDrop,
+}
+
+impl SoundEvent {
+    pub const fn kind(self) -> SoundKind {
+        match self {
+            Self::PawTap { .. } => SoundKind::Click,
+            Self::Roll => SoundKind::Scroll,
+            Self::YarnRub | Self::YarnDrop => SoundKind::Drag,
+            Self::Vocal { .. } => SoundKind::Meow,
+            Self::Purr { .. } => SoundKind::Purr,
+            Self::Dizzy => SoundKind::Dizzy,
+        }
+    }
+
+    pub const fn group(self) -> SoundGroup {
+        self.kind().group()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +298,10 @@ impl GuidedDemo {
 const MAX_CLICK_RIPPLES: usize = 16;
 const MAX_SOUND_EVENTS: usize = 16;
 const MAX_STROKES: usize = 64;
+// Ground-plane reach in rig units. The same distance seen end-on is shortened by the camera pitch.
+const CAT_PAW_REACH: f64 = 20.9;
+const CAT_REST_ANGLE: f64 = PI * 0.75;
+const CONTACT_PHASE: f64 = 0.4;
 
 /// Zero-allocation typed animation transition identity replacing formatted `String` keys (RFC F1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,7 +387,6 @@ pub struct PetController {
     next_saccade_in: f64,
     auto_blink_elapsed: f64,
     next_auto_blink_in: f64,
-    click_aim_yaw: Option<f64>,
     click_aim_timer: f64,
 
     tail_side: f64,
@@ -313,9 +406,6 @@ pub struct PetController {
     run_accel_dwell: f64,
     run_overdrive: f64,
     current_stride_scale: f64,
-    current_move_speed: f64,
-    dash_active: bool,
-    dash_max_speed: f64,
 
     override_clip: Option<ClipId>,
     override_elapsed: f64,
@@ -333,12 +423,10 @@ pub struct PetController {
     sleep_entered_at: f64,
 
     loading_end_ms: f64,
-    loading_duration_ms: f64,
     loading_spinner_alpha: f64,
     loading_spinner_phase: f64,
 
     strike_screen_pt: Option<(f64, f64)>,
-    queued_click: Option<QueuedClick>,
     pub click_ripples: Vec<ClickRipple>,
 
     rolling_active: bool,
@@ -425,7 +513,6 @@ impl PetController {
             next_saccade_in: 2.0,
             auto_blink_elapsed: -1.0,
             next_auto_blink_in: 2.6,
-            click_aim_yaw: None,
             click_aim_timer: 0.0,
             tail_side: 0.0,
             tail_side_vel: 0.0,
@@ -443,9 +530,6 @@ impl PetController {
             run_accel_dwell: 0.0,
             run_overdrive: 0.0,
             current_stride_scale: 1.0,
-            current_move_speed: 0.0,
-            dash_active: false,
-            dash_max_speed: 0.0,
             override_clip: None,
             override_elapsed: 0.0,
             override_locked_until: 0.0,
@@ -460,11 +544,9 @@ impl PetController {
             last_sleep_sound_at: 0.0,
             sleep_entered_at: 0.0,
             loading_end_ms: 0.0,
-            loading_duration_ms: 4000.0,
             loading_spinner_alpha: 0.0,
             loading_spinner_phase: 0.0,
             strike_screen_pt: None,
-            queued_click: None,
             click_ripples: Vec::with_capacity(MAX_CLICK_RIPPLES),
             rolling_active: false,
             roll_sign: 1,
@@ -492,7 +574,7 @@ impl PetController {
     }
 
     fn emit_sound(&mut self, ev: SoundEvent) {
-        if self.settings.sound_enabled && !self.settings.paused {
+        if !self.settings.paused && self.settings.sound_is_enabled(ev.kind()) {
             if self.sound_events.len() >= MAX_SOUND_EVENTS {
                 self.sound_events.remove(0);
             }
@@ -508,10 +590,19 @@ impl PetController {
     pub fn update_settings(&mut self, mut next: PetSettings) {
         next.sanitize();
         let was_paused = self.settings.paused;
+        if self.settings.species_id != next.species_id {
+            // Preserve pointer gestures and phase, but never replay the previous cat's voice.
+            self.sound_events.retain(|event| event.kind().group() == SoundGroup::Interaction);
+            self.meow_overlay_elapsed = -1.0;
+        }
         self.settings = next;
         if !was_paused && self.settings.paused {
             self.cancel_all_transient_interactions_internal(true);
             self.sound_events.clear();
+        } else {
+            // A settings edit can arrive between a gesture and the next timeline drain.
+            self.sound_events
+                .retain(|event| self.settings.sound_is_enabled(event.kind()));
         }
     }
 
@@ -538,9 +629,7 @@ impl PetController {
         self.yarn_target = None;
         self.dragging_yarn_pose = false;
         self.rapid_click_queue.clear();
-        self.queued_click = None;
         self.strike_screen_pt = None;
-        self.click_aim_yaw = None;
         self.click_aim_timer = 0.0;
         self.click_ripples.clear();
         self.override_clip = None;
@@ -579,6 +668,7 @@ impl PetController {
         self.cancel_all_transient_interactions_internal(true);
         self.sound_events.clear();
         self.current_clip = ClipId::Idle;
+        self.idle_elapsed = 0.0;
         self.x = x;
         self.y = y;
         self.target_x = x;
@@ -592,10 +682,8 @@ impl PetController {
         self.last_cursor_move_ms = 0.0;
         self.last_sample_ms = 0.0;
         self.cursor_samples.clear();
-        self.current_move_speed = 0.0;
         self.smooth_speed = 0.0;
         self.smooth_fwd_speed = 0.0;
-        self.dash_active = false;
         for pin in &mut self.foot_pins {
             pin.initialized = false;
             pin.stepping = false;
@@ -620,30 +708,6 @@ impl PetController {
         }
     }
 
-    pub fn is_deeply_asleep(&self) -> bool {
-        !self.settings.paused
-            && self.override_clip.is_none()
-            && !self.rolling_active
-            && !self.grab_active
-            && self.meow_overlay_elapsed < 0.0
-            && self.current_clip == ClipId::Sleep
-            && self.click_ripples.is_empty()
-            && self.smooth_speed < 1.0
-            && self.blend_from_pose.is_none()
-    }
-
-    pub fn is_idle_or_sitting(&self) -> bool {
-        !self.settings.paused
-            && self.override_clip.is_none()
-            && !self.rolling_active
-            && !self.grab_active
-            && self.meow_overlay_elapsed < 0.0
-            && matches!(self.current_clip, ClipId::Idle | ClipId::Sit)
-            && self.click_ripples.is_empty()
-            && self.smooth_speed < 2.0
-            && self.blend_from_pose.is_none()
-    }
-
     pub fn get_active_clip(&self) -> ClipId {
         if let Some(clip) = self.override_clip {
             return clip;
@@ -666,21 +730,11 @@ impl PetController {
         now_ms < self.loading_end_ms
     }
 
-    pub fn get_loading_progress(&self, now_ms: f64) -> Option<f64> {
-        if now_ms >= self.loading_end_ms {
-            return None;
-        }
-        let remaining = self.loading_end_ms - now_ms;
-        Some(clamp(1.0 - remaining / self.loading_duration_ms, 0.0, 1.0))
-    }
-
     /// Centralized cleanup for queued clicks, strike anchor, and any active paw-strike override/cached VFX
     /// so interrupted impacts NEVER drop `world_hit` and switch to local paw ticks (RFC F3 / P1-R2-03 / P1-R2-05).
     fn cancel_click_and_impact_state(&mut self) {
         self.rapid_click_queue.clear();
-        self.queued_click = None;
         self.strike_screen_pt = None;
-        self.click_aim_yaw = None;
         self.click_aim_timer = 0.0;
         if matches!(
             self.override_clip,
@@ -780,7 +834,6 @@ impl PetController {
         if !self.play_override(ClipId::Loading, 0.2, 0.22, 1.0, None) {
             return false;
         }
-        self.loading_duration_ms = duration_ms;
         self.loading_end_ms = now_ms + duration_ms;
         self.idle_elapsed = 0.0;
         true
@@ -884,6 +937,19 @@ impl PetController {
         let dy = y - self.target_y;
         let moved = dx.hypot(dy);
 
+        // App startup / monitor reset: place the feet around a known pointer only once.
+        if self.cursor_samples.is_empty()
+            && self.last_evaluated_pose.is_none()
+            && self.override_clip.is_none()
+            && (x - self.x).hypot(y - self.y) < 0.01
+        {
+            let reach = self.cat_follow_reach();
+            self.facing_angle = CAT_REST_ANGLE;
+            self.direction = angle_to_direction8(self.facing_angle);
+            self.x = x - reach * self.facing_angle.cos();
+            self.y = y - reach * self.facing_angle.sin() * sin_pitch();
+        }
+
         self.target_x = x;
         self.target_y = y;
         self.last_sample_ms = now_ms;
@@ -938,32 +1004,32 @@ impl PetController {
             }
         }
 
-        if win_moved > 0.8 {
-            let dist_from_cat = (x - self.x).hypot(y - self.y);
-            if moved > 120.0 && raw_dt_ms > 55.0 && !self.grab_active && dist_from_cat > 110.0 {
-                self.dash_active = true;
-                self.dash_max_speed =
-                    clamp(dist_from_cat / 0.28, 620.0, 1380.0) * self.settings.follow_speed;
-            }
-
+        let first_after_idle = moved > 0.8 && raw_dt_ms > WINDOW_MS;
+        if win_moved > 0.8 || first_after_idle {
             self.last_cursor_move_ms = now_ms;
 
             let mut suppress_sleep_wake = false;
             if matches!(self.current_clip, ClipId::Sleep | ClipId::LieDown) {
                 let speed = self.cursor_vx.hypot(self.cursor_vy);
-                if win_moved < 4.0 && speed < 40.0 {
+                let wake_distance = if first_after_idle { moved } else { win_moved };
+                if wake_distance < 4.0 && speed < 40.0 {
                     // Preserve 8ms gesture resampler alignment while keeping sleeping pet asleep (P1-R3-02)!
                     suppress_sleep_wake = true;
-                } else if win_moved > 24.0 || speed > 260.0 {
+                } else if wake_distance > 24.0 || speed > 260.0 {
                     self.idle_elapsed = 0.0;
                     self.current_clip = ClipId::Idle;
                     self.fast_wake_hop_elapsed = 0.0;
                     self.landing_squash = 0.08;
-                    if (x - self.x).hypot(y - self.y) < 120.0 && self.override_clip.is_none() {
+                    let dist_from_cat = (x - self.x).hypot(y - self.y);
+                    if dist_from_cat < 120.0 && self.override_clip.is_none() {
                         self.play_override(ClipId::WakeUp, 0.25, 0.22, 1.0, None);
                     } else {
                         self.start_crossfade(StateKey::FastWake, 0.22);
                     }
+                } else if first_after_idle {
+                    self.idle_elapsed = 0.0;
+                    self.current_clip = ClipId::Idle;
+                    self.play_override(ClipId::WakeUp, 0.25, 0.22, 1.0, None);
                 } else {
                     self.idle_elapsed = 0.0;
                     self.current_clip = ClipId::Idle;
@@ -1094,11 +1160,6 @@ impl PetController {
         self.grab_active
     }
 
-    pub fn hit_test_body(&self, px: f64, py: f64, scale_mult: f64) -> bool {
-        let r = 32.0 * self.get_effective_scale() * scale_mult;
-        (px - self.x).hypot(py - (self.y - 6.0 * self.get_effective_scale())) <= r
-    }
-
     pub fn trigger_direct_drag_spin(&mut self, now_ms: f64) {
         if self.settings.paused || self.override_clip == Some(ClipId::SpinAndFall) || !now_ms.is_finite() {
             return;
@@ -1173,6 +1234,10 @@ impl PetController {
         self.target_y = click_y;
         self.idle_elapsed = 0.0;
 
+        if self.override_clip == Some(ClipId::WakeUp) {
+            // A motion packet and a press may arrive together when waking from sleep.
+            self.override_locked_until = 0.0;
+        }
         if let Some(ov) = self.override_clip {
             let is_paw = matches!(ov, ClipId::LeftPaw | ClipId::RightPaw | ClipId::BothPaws);
             if !is_paw && self.override_elapsed < self.override_locked_until {
@@ -1180,23 +1245,10 @@ impl PetController {
             }
         }
 
-        let scale = self.get_effective_scale();
-        let dist_to_click = (click_x - self.x).hypot(click_y - self.y);
-
         if matches!(self.current_clip, ClipId::Sleep | ClipId::LieDown) {
             self.current_clip = ClipId::Idle;
             self.fast_wake_hop_elapsed = 0.0;
             self.start_crossfade(StateKey::ClickWake, 0.2);
-        }
-
-        if dist_to_click > 58.0 * scale {
-            self.queued_click = Some(QueuedClick {
-                button,
-                x: click_x,
-                y: click_y,
-                expires_at: now_ms + 950.0,
-            });
-            return;
         }
 
         if let Some(ov) = self.override_clip {
@@ -1216,7 +1268,7 @@ impl PetController {
             }
         }
 
-        self.execute_click_strike(button, click_x, click_y, 1.0, now_ms);
+        self.execute_click_strike(button, click_x, click_y, 1.0);
     }
 
     fn execute_click_strike(
@@ -1225,8 +1277,7 @@ impl PetController {
         click_x: f64,
         click_y: f64,
         speed: f64,
-        now_ms: f64,
-    ) -> bool {
+    ) {
         let clip = match button {
             2 => ClipId::RightPaw,
             1 => ClipId::BothPaws,
@@ -1234,29 +1285,18 @@ impl PetController {
         };
         let min_lock = if button == 1 { 0.1 } else { 0.08 };
         let blend = if button == 1 { 0.11 } else { 0.1 };
-        if !self.play_override(clip, min_lock, blend, speed, None) {
-            return false;
+        // Both paws have a longer airborne clip. Match the contact beat to a single swat.
+        let playback = speed * clip.meta().duration / ClipId::LeftPaw.meta().duration;
+        if !self.play_override(clip, min_lock, blend, playback, None) {
+            return;
         }
 
-        self.queued_click = None;
         self.strike_screen_pt = Some((click_x, click_y));
-
-        if self.click_ripples.len() >= MAX_CLICK_RIPPLES {
-            self.click_ripples.remove(0);
-        }
-        self.click_ripples.push(ClickRipple {
-            x: click_x,
-            y: click_y,
-            started_at: now_ms,
-            duration: 0.5,
-            scale_mult: if button == 1 { 1.4 } else { 1.0 },
-        });
 
         let dx = click_x - self.x;
         let dy = click_y - self.y;
         if dx.hypot(dy) > 3.0 {
-            let aim = dy.atan2(dx);
-            self.click_aim_yaw = Some(aim);
+            let aim = (dy / sin_pitch()).atan2(dx);
             self.click_aim_timer = 0.22;
             if normalize_angle(aim - self.facing_angle).abs() > 1.25
                 && self.auto_blink_elapsed < 0.0
@@ -1264,14 +1304,28 @@ impl PetController {
                 self.auto_blink_elapsed = 0.0;
             }
         }
+    }
 
-        let side = match button {
-            2 => PawSide::Right,
-            1 => PawSide::Both,
+    fn emit_paw_contact(&mut self, clip: ClipId, now_ms: f64) {
+        let Some((x, y)) = self.strike_screen_pt else {
+            return;
+        };
+        let side = match clip {
+            ClipId::RightPaw => PawSide::Right,
+            ClipId::BothPaws => PawSide::Both,
             _ => PawSide::Left,
         };
+        if self.click_ripples.len() >= MAX_CLICK_RIPPLES {
+            self.click_ripples.remove(0);
+        }
+        self.click_ripples.push(ClickRipple {
+            x,
+            y,
+            started_at: now_ms,
+            duration: 0.5,
+            scale_mult: if side == PawSide::Both { 1.4 } else { 1.0 },
+        });
         self.emit_sound(SoundEvent::PawTap { side });
-        true
     }
 
     pub fn on_scroll(&mut self, delta_y: f64, now_ms: f64) {
@@ -1364,12 +1418,11 @@ impl PetController {
         if self.settings.paused || self.override_clip == Some(ClipId::SpinAndFall) {
             return;
         }
-        let species = resolve_species_str(&self.settings.species_id);
         self.idle_elapsed = 0.0;
         self.vocal_loud = loud;
         self.meow_overlay_elapsed = 0.0;
         self.emit_sound(SoundEvent::Vocal {
-            pitch_factor: species.vocal_pitch_factor,
+            pitch_factor: self.settings.species().vocal_pitch_factor,
             quiet: !loud,
         });
     }
@@ -1423,19 +1476,19 @@ impl PetController {
                 self.cancel_guided_demo();
                 let x = self.x + self.facing_angle.cos() * 16.0;
                 let y = self.y + self.facing_angle.sin() * 16.0;
-                self.execute_click_strike(0, x, y, 1.0, now_ms);
+                self.execute_click_strike(0, x, y, 1.0);
             }
             ActionTriggerId::RightClick => {
                 self.cancel_guided_demo();
                 let x = self.x + self.facing_angle.cos() * 16.0;
                 let y = self.y + self.facing_angle.sin() * 16.0;
-                self.execute_click_strike(2, x, y, 1.0, now_ms);
+                self.execute_click_strike(2, x, y, 1.0);
             }
             ActionTriggerId::MiddleClick => {
                 self.cancel_guided_demo();
                 let x = self.x + self.facing_angle.cos() * 18.0;
                 let y = self.y + self.facing_angle.sin() * 18.0;
-                self.execute_click_strike(1, x, y, 1.0, now_ms);
+                self.execute_click_strike(1, x, y, 1.0);
             }
             ActionTriggerId::DragYarn => {
                 self.cancel_guided_demo();
@@ -1652,8 +1705,11 @@ impl PetController {
             let dot = (dx * cur.dx + dy * cur.dy) / (step_len * cur_len);
             if dot < -0.5 {
                 let over_cat = (x - self.x).hypot(y - self.y) < 62.0 * self.get_effective_scale();
-                let min_len = if over_cat { 14.0 } else { 20.0 };
-                if cur.len >= min_len {
+                let min_len = if over_cat { 8.0 } else { 20.0 };
+                // On a continuous curve the tangent eventually points back toward
+                // the start. Require a real stroke rather than counting the arc
+                // of an orbit as repeated petting or shaking.
+                if cur.len >= min_len && cur_len_raw >= 0.82 * cur.len {
                     if self.strokes.len() >= MAX_STROKES {
                         self.strokes.pop_front();
                     }
@@ -1693,20 +1749,25 @@ impl PetController {
         let mut recent_len = 0.0f64;
         let mut recent_first_start = 0.0f64;
         let mut recent_last_end = 0.0f64;
-        for s in &self.strokes {
+        // A shake uses the last four long strokes. A pause before the first one
+        // counts against its speed until that stroke leaves the window.
+        for s in self.strokes.iter().rev() {
             if t - s.start_time <= 1050.0 && s.len >= 46.0 {
                 if recent_count == 0 {
-                    recent_first_start = s.start_time;
+                    recent_last_end = s.end_time;
                 }
-                recent_last_end = s.end_time;
+                recent_first_start = s.start_time;
                 recent_len += s.len;
                 recent_count += 1;
+                if recent_count == 4 {
+                    break;
+                }
             }
         }
         if recent_count >= 4 {
             let span_sec = ((recent_last_end - recent_first_start) / 1000.0).max(0.15);
             let avg_speed = recent_len / span_sec;
-            if avg_speed >= 900.0 {
+            if avg_speed >= 1100.0 {
                 self.last_shake_at = t;
                 self.strokes.clear();
                 self.cur_stroke = None;
@@ -1720,10 +1781,15 @@ impl PetController {
         if self.strokes.len() >= 3 {
             let first = self.strokes.front().unwrap();
             let last = self.strokes.back().unwrap();
-            let span_sec = (last.end_time - first.start_time) / 1000.0;
-            let total_len: f64 = self.strokes.iter().map(|s| s.len).sum();
+            // For petting, time the motion between turns. The very first
+            // sample can be separated from the previous one by seconds of rest.
+            let span_sec = (last.end_time - first.end_time) / 1000.0;
+            let total_len: f64 = self.strokes.iter().skip(1).map(|s| s.len).sum();
             let avg_speed = total_len / span_sec.max(0.2);
-            if span_sec >= 0.36 && (65.0..900.0).contains(&avg_speed) {
+            // Keep a gap between a deliberate stroke and a fast shake. In particular,
+            // never consume the first three fast reversals as a purr before the spin threshold.
+            let stroke_sec = span_sec / (self.strokes.len() - 1) as f64;
+            if stroke_sec >= 0.105 && (45.0..950.0).contains(&avg_speed) {
                 self.last_shake_at = t;
                 self.strokes.clear();
                 self.cur_stroke = None;
@@ -1734,13 +1800,104 @@ impl PetController {
         }
     }
 
+    /// Desired black-cat paw reach in logical screen points before vertical projection.
+    pub fn cat_follow_reach(&self) -> f64 {
+        let scale = self.get_effective_scale() * RENDER_SCALE;
+        CAT_PAW_REACH * scale * (self.settings.follow_distance / 18.0)
+    }
+
+    /// Follow in the projected ground plane. The gap is measured from the paw's contact
+    /// point, so a vertical approach and a horizontal one have the same physical reach.
+    fn advance_cat_follow(&mut self, dt: f64, now_ms: f64) {
+        let pitch = sin_pitch();
+        let scale = self.get_effective_scale();
+        let strike = self.strike_screen_pt.filter(|_| {
+            self.override_clip
+                .is_some_and(|c| self.override_elapsed < c.meta().duration * 0.54)
+        });
+        let (x, y) = strike.unwrap_or((self.target_x, self.target_y));
+        let dx = x - self.x;
+        let dz = (y - self.y) / pitch;
+        let dist = dx.hypot(dz);
+        let reach = if strike.is_some() {
+            CAT_PAW_REACH * scale * RENDER_SCALE
+        } else {
+            self.cat_follow_reach()
+        };
+        // An inactive pointer has no bearing yet. Wait for the first real sample.
+        if dist < 0.01 && strike.is_none() && self.cursor_samples.is_empty() {
+            self.vx = 0.0;
+            self.vy = 0.0;
+            return;
+        }
+        let quiet_ms = now_ms - self.last_cursor_move_ms;
+        let returning = quiet_ms > 500.0
+            && self.override_clip.is_none()
+            && self.guided_demo.is_none()
+            && self.meow_overlay_elapsed < 0.0;
+        let heading = if returning {
+            CAT_REST_ANGLE
+        } else if dist > 1.0 {
+            dz.atan2(dx)
+        } else {
+            self.facing_angle
+        };
+        let yaw_error = normalize_angle(heading - self.facing_angle);
+        let (turn_rate, response) = if returning {
+            // Leave time to sit even at the minimum sleep setting. Otherwise a long
+            // turn can skip Sit, forcing the longer stand-to-lie animation.
+            let turn_window = (self.settings.idle_sleep_seconds - 0.14).max(0.36);
+            let pace = (1.45 / turn_window).max(1.0);
+            (2.15 * pace, 9.0 * pace)
+        } else if strike.is_some() {
+            (30.0 * self.override_speed, 52.0 * self.override_speed)
+        } else {
+            (30.0, 25.0)
+        };
+        self.yaw_vel = clamp(
+            yaw_error * (1.0 - (-response * dt).exp()) / dt,
+            -turn_rate,
+            turn_rate,
+        );
+        self.facing_angle = normalize_angle(self.facing_angle + self.yaw_vel * dt);
+
+        // Orbit a stopped pointer without losing contact. During pursuit smooth the
+        // remaining displacement, with a bounded lag even on long, fast sweeps.
+        let bearing = if returning { self.facing_angle } else { heading };
+        // Let a reversing pointer cross the body instead of backing away forever.
+        let reach = if strike.is_none() && quiet_ms <= 36.0 {
+            reach.min(dist)
+        } else {
+            reach
+        };
+        let rx = dx - reach * bearing.cos();
+        let ry = (dz - reach * bearing.sin()) * pitch;
+        let speed = self.settings.follow_speed;
+        let lag_limit = 39.5 * scale / speed;
+        let lag = if quiet_ms <= dt * 1000.0 + 0.001 {
+            1.0 / (1.0 + dt * speed / 0.0225)
+        } else {
+            (-dt * 48.0 * speed).exp()
+        };
+        let lag = if strike.is_some() && self.override_elapsed > 0.0 {
+            lag.min((-dt * 48.0 * self.override_speed).exp())
+        } else {
+            lag
+        };
+        let fraction = 1.0 - lag.min(lag_limit / rx.hypot(ry).max(0.01));
+        self.x += rx * fraction;
+        self.y += ry * fraction;
+        self.vx = rx * fraction / dt;
+        self.vy = ry * fraction / dt;
+    }
+
     pub fn step(
         &mut self,
         dt_sec: f64,
         now_ms: f64,
         mut yarn: Option<&mut YarnBallPhysics>,
     ) -> RigPose3D {
-        let species = resolve_species_str(&self.settings.species_id);
+        let species = self.settings.species();
         if !dt_sec.is_finite() || dt_sec <= 0.0 || !now_ms.is_finite() {
             return self.last_evaluated_pose.clone().unwrap_or_else(|| {
                 evaluate_clip_pose(
@@ -1884,35 +2041,32 @@ impl PetController {
             self.cursor_vy *= decay;
         }
 
-        let base_reach = (if self.grab_active {
-            40.0
-        } else {
-            self.settings.follow_distance.max(12.0)
-        }) * eff_scale;
+        let grab_reach = 40.0 * eff_scale;
         let (goal_tip_x, goal_tip_y) = self.yarn_target.unwrap_or((self.target_x, self.target_y));
 
-        let dizzy_pinned =
-            self.override_clip == Some(ClipId::SpinAndFall) && self.override_elapsed < 2.6;
+        // The black cat's recovery includes a second weight transfer and
+        // a head shake. Accumulate the pointer target, but let the clip
+        // finish before steering the body, gaze or planted paws again.
+        let dizzy_pinned = self.override_clip == Some(ClipId::SpinAndFall);
 
         let sub_steps = (dt / 0.006).ceil().max(1.0) as usize;
         let sub_dt = dt / (sub_steps as f64);
         let mut frame_dx = 0.0;
         let mut frame_dy = 0.0;
 
+        let projected_follow = !self.grab_active && !self.rolling_active && !dizzy_pinned;
+        if projected_follow && !matches!(self.current_clip, ClipId::Sleep | ClipId::LieDown) {
+            let (old_x, old_y) = (self.x, self.y);
+            self.advance_cat_follow(dt, now_ms);
+            frame_dx = self.x - old_x;
+            frame_dy = self.y - old_y;
+        }
         for _ in 0..sub_steps {
-            let dx_tip = goal_tip_x - self.x;
-            let dy_tip = goal_tip_y - self.y;
-            let dist_to_tip = dx_tip.hypot(dy_tip);
-
-            if !dizzy_pinned
-                && !self.rolling_active
-                && (self.grab_active || dist_to_tip > base_reach + 1.2)
-            {
+            if self.grab_active && !dizzy_pinned && !self.rolling_active {
                 let cursor_speed = self.cursor_vx.hypot(self.cursor_vy);
                 let look_frac = clamp((cursor_speed - 150.0) / 270.0, 0.0, 1.0);
-                let look_ahead =
-                    (0.045 + look_frac * 0.07) * if self.grab_active { 0.55 } else { 1.0 };
-                let lead_cap = base_reach * 1.6;
+                let look_ahead = (0.045 + look_frac * 0.07) * 0.55;
+                let lead_cap = grab_reach * 1.6;
                 let mut lead_off_x = self.cursor_vx * look_ahead;
                 let mut lead_off_y = self.cursor_vy * look_ahead;
                 let lead_mag = lead_off_x.hypot(lead_off_y);
@@ -1923,7 +2077,7 @@ impl PetController {
 
                 let mut target_yaw =
                     (goal_tip_y + lead_off_y - self.y).atan2(goal_tip_x + lead_off_x - self.x);
-                if self.grab_active && cursor_speed > 12.0 {
+                if cursor_speed > 12.0 {
                     let push_angle = self.cursor_vy.atan2(self.cursor_vx);
                     let to_file_angle = (goal_tip_y - self.y).atan2(goal_tip_x - self.x);
                     let blend_push = clamp((cursor_speed - 12.0) / 70.0, 0.0, 0.92);
@@ -1932,63 +2086,22 @@ impl PetController {
                     );
                 }
 
-                let mut yaw_err = normalize_angle(target_yaw - self.facing_angle);
-                if !self.grab_active && yaw_err.abs() > 2.45 && dist_to_tip < base_reach + 24.0 {
-                    self.x -= self.facing_angle.cos() * 75.0 * sub_dt;
-                    self.y -= self.facing_angle.sin() * 75.0 * sub_dt;
-                    yaw_err *= 0.35;
-                }
-
-                let omega = if self.grab_active { 34.0 } else { 28.0 };
+                let yaw_err = normalize_angle(target_yaw - self.facing_angle);
+                let omega = 34.0;
                 let yaw_acc = omega * omega * yaw_err - 2.0 * omega * self.yaw_vel;
                 self.yaw_vel = clamp(self.yaw_vel + yaw_acc * sub_dt, -26.0, 26.0);
                 self.facing_angle = normalize_angle(self.facing_angle + self.yaw_vel * sub_dt);
 
-                let desired_root_x = goal_tip_x - self.facing_angle.cos() * base_reach;
-                let desired_root_y = goal_tip_y - self.facing_angle.sin() * base_reach;
+                let desired_root_x = goal_tip_x - self.facing_angle.cos() * grab_reach;
+                let desired_root_y = goal_tip_y - self.facing_angle.sin() * grab_reach;
                 let rx = desired_root_x - self.x;
                 let ry = desired_root_y - self.y;
                 let r_dist = rx.hypot(ry);
 
                 if r_dist > 0.3 {
-                    let step_len = if self.grab_active {
-                        let raw_step = (r_dist - r_dist * (-sub_dt / 0.02).exp()).max(0.0);
-                        let max_approach_step = 1650.0 * eff_scale * sub_dt;
-                        let sl = r_dist.min(raw_step.min(max_approach_step));
-                        self.current_move_speed = sl / sub_dt;
-                        sl
-                    } else {
-                        let target_speed = if self.dash_active {
-                            self.dash_max_speed = self
-                                .dash_max_speed
-                                .max((r_dist / 0.28) * self.settings.follow_speed);
-                            let decel_cap =
-                                r_dist / 0.055 + 42.0 * clamp(r_dist / 18.0, 0.0, 1.0);
-                            let ts = self
-                                .dash_max_speed
-                                .min(1380.0 * self.settings.follow_speed)
-                                .min(decel_cap);
-                            if r_dist < 8.0 {
-                                self.dash_active = false;
-                            }
-                            ts
-                        } else {
-                            let max_normal = 880.0 * self.settings.follow_speed;
-                            let arrive_ramp = clamp(r_dist / 20.0, 0.0, 1.0);
-                            max_normal.min(r_dist * 11.4 + 44.0 * arrive_ramp)
-                        };
-
-                        let max_accel = (if self.dash_active { 10800.0 } else { 6400.0 })
-                            * self.settings.follow_speed;
-                        if target_speed > self.current_move_speed {
-                            self.current_move_speed =
-                                target_speed.min(self.current_move_speed + max_accel * sub_dt);
-                        } else {
-                            self.current_move_speed += (target_speed - self.current_move_speed)
-                                * (1.0 - (-sub_dt / 0.032).exp());
-                        }
-                        r_dist.min(self.current_move_speed * sub_dt)
-                    };
+                    let raw_step = (r_dist - r_dist * (-sub_dt / 0.02).exp()).max(0.0);
+                    let max_approach_step = 1650.0 * eff_scale * sub_dt;
+                    let step_len = r_dist.min(raw_step.min(max_approach_step));
 
                     let nx = (rx / r_dist) * step_len;
                     let ny = (ry / r_dist) * step_len;
@@ -1998,46 +2111,11 @@ impl PetController {
                     self.vy = ny / sub_dt;
                     frame_dx += nx;
                     frame_dy += ny;
-                } else {
-                    self.dash_active = false;
-                    self.current_move_speed *= (-sub_dt * 24.0).exp();
                 }
-            } else {
-                self.dash_active = false;
-                self.current_move_speed *= (-sub_dt * 22.0).exp();
-
-                let cursor_active = now_ms - self.last_cursor_move_ms < 280.0;
-                if !dizzy_pinned
-                    && !self.rolling_active
-                    && !self.grab_active
-                    && self.current_clip != ClipId::Sleep
-                    && cursor_active
-                    && dist_to_tip < base_reach - 2.5
-                {
-                    let cos_f = self.facing_angle.cos();
-                    let sin_f = self.facing_angle.sin();
-                    let rel_fwd = dx_tip * cos_f + dy_tip * sin_f;
-                    let rel_side = -dx_tip * sin_f + dy_tip * cos_f;
-                    let overlap = base_reach - dist_to_tip;
-                    let back_speed = clamp(overlap * 7.2, 28.0, 195.0);
-                    let mut bx = -cos_f * back_speed * sub_dt;
-                    let mut by = -sin_f * back_speed * sub_dt;
-                    if rel_fwd > 1.5 && rel_side.abs() < 14.0 {
-                        let side_dir = if rel_side >= 0.0 { -1.0 } else { 1.0 };
-                        bx += -sin_f * side_dir * 78.0 * sub_dt;
-                        by += cos_f * side_dir * 78.0 * sub_dt;
-                    }
-                    self.x += bx;
-                    self.y += by;
-                    self.vx = bx / sub_dt;
-                    self.vy = by / sub_dt;
-                    frame_dx += bx;
-                    frame_dy += by;
-                    self.idle_elapsed = 0.0;
-                } else {
-                    self.vx *= (-sub_dt * 20.0).exp();
-                    self.vy *= (-sub_dt * 20.0).exp();
-                }
+            } else if !projected_follow {
+                // Rolling and the pinned spin coast without chasing the cursor.
+                self.vx *= (-sub_dt * 20.0).exp();
+                self.vy *= (-sub_dt * 20.0).exp();
 
                 let mut target_yaw = self.facing_angle;
                 let want_face_viewer = self.is_loading_active(now_ms)
@@ -2057,46 +2135,10 @@ impl PetController {
                     } else {
                         side_left
                     };
-                } else if let Some(aim) = self.click_aim_yaw {
-                    if self.click_aim_timer > 0.0 && !dizzy_pinned {
-                        target_yaw = aim;
-                    } else if want_face_viewer && !dizzy_pinned {
-                        let front_right = 1.15;
-                        let front_left = PI - 1.15;
-                        let err_r = normalize_angle(front_right - self.facing_angle).abs();
-                        let err_l = normalize_angle(front_left - self.facing_angle).abs();
-                        target_yaw = if err_r <= err_l {
-                            front_right
-                        } else {
-                            front_left
-                        };
-                    } else if !dizzy_pinned
-                        && !matches!(self.current_clip, ClipId::Sleep | ClipId::LieDown)
-                        && dist_to_tip > 5.0
-                        && cursor_active
-                    {
-                        target_yaw = dy_tip.atan2(dx_tip);
-                    }
-                } else if want_face_viewer && !dizzy_pinned {
-                    let front_right = 1.15;
-                    let front_left = PI - 1.15;
-                    let err_r = normalize_angle(front_right - self.facing_angle).abs();
-                    let err_l = normalize_angle(front_left - self.facing_angle).abs();
-                    target_yaw = if err_r <= err_l {
-                        front_right
-                    } else {
-                        front_left
-                    };
-                } else if !dizzy_pinned
-                    && !matches!(self.current_clip, ClipId::Sleep | ClipId::LieDown)
-                    && dist_to_tip > 5.0
-                    && cursor_active
-                {
-                    target_yaw = dy_tip.atan2(dx_tip);
                 }
 
                 let yaw_err = normalize_angle(target_yaw - self.facing_angle);
-                let omega = if self.click_aim_yaw.is_some() && self.click_aim_timer > 0.0 {
+                let omega = if self.click_aim_timer > 0.0 {
                     34.0
                 } else if want_face_viewer {
                     13.0
@@ -2124,17 +2166,34 @@ impl PetController {
 
         self.direction = angle_to_direction8(self.facing_angle);
         let raw_vx = frame_dx / dt;
-        let raw_vy = frame_dy / dt;
+        let raw_vy = if projected_follow {
+            frame_dy / (dt * sin_pitch())
+        } else {
+            frame_dy / dt
+        };
         let cos_f = self.facing_angle.cos();
         let sin_f = self.facing_angle.sin();
         let fwd_speed = raw_vx * cos_f + raw_vy * sin_f;
         let side_speed = -raw_vx * sin_f + raw_vy * cos_f;
         let inst_gait_speed = fwd_speed.hypot(side_speed * 0.45);
-        let speed_alpha = 1.0 - (-dt / 0.022).exp();
+        // The paws finish the stride after the body reaches its stopping distance.
+        // This changes gait timing only, leaving the ground anchor under the pointer.
+        let braking = projected_follow
+            && self.smooth_speed > inst_gait_speed
+            && now_ms - self.last_cursor_move_ms < 500.0
+            && self.override_clip.is_none();
+        let speed_tau = if braking { 0.062 } else { 0.022 };
+        let speed_alpha = 1.0 - (-dt / speed_tau).exp();
         self.prev_smooth_speed = self.smooth_speed;
         self.smooth_speed += (inst_gait_speed - self.smooth_speed) * speed_alpha;
         self.smooth_fwd_speed += (fwd_speed - self.smooth_fwd_speed) * speed_alpha;
-        let ground_speed = self.smooth_speed;
+        let ground_speed = if projected_follow && now_ms - self.last_cursor_move_ms <= 500.0 {
+            // A cursor crossing the resting reach can turn the cat in place.
+            self.smooth_speed
+                .max(self.yaw_vel.abs() * 4.0 * eff_scale * RENDER_SCALE)
+        } else {
+            self.smooth_speed
+        };
 
         let inst_accel = (self.smooth_speed - self.prev_smooth_speed) / dt;
         let target_accel_norm = clamp(inst_accel / 2200.0, -1.0, 1.0);
@@ -2172,22 +2231,8 @@ impl PetController {
         self.turn_squeeze_vel = tsv;
         self.turn_hop *= (-dt * 16.0).exp();
 
-        if let Some(qc) = self.queued_click {
-            if now_ms > qc.expires_at {
-                self.queued_click = None;
-            } else {
-                let d_click = (qc.x - self.x).hypot(qc.y - self.y);
-                if d_click <= base_reach + 26.0 * eff_scale {
-                    self.execute_click_strike(qc.button, qc.x, qc.y, 1.0, now_ms);
-                }
-            }
-        }
-
         if self.click_aim_timer > 0.0 {
             self.click_aim_timer = (self.click_aim_timer - dt).max(0.0);
-            if self.click_aim_timer == 0.0 {
-                self.click_aim_yaw = None;
-            }
         }
 
         if self.rolling_active {
@@ -2218,8 +2263,16 @@ impl PetController {
         }
 
         if let Some(finished_clip) = self.override_clip {
+            let previous_elapsed = self.override_elapsed;
             self.override_elapsed += dt * self.override_speed;
             let meta = finished_clip.meta();
+            if matches!(finished_clip, ClipId::LeftPaw | ClipId::RightPaw | ClipId::BothPaws) {
+                let contact_at = meta.duration * CONTACT_PHASE;
+                if previous_elapsed < contact_at && self.override_elapsed >= contact_at {
+                    self.emit_paw_contact(finished_clip, now_ms);
+                }
+                self.last_cursor_move_ms = now_ms;
+            }
             let timed_out = self
                 .override_max_duration
                 .map(|max_d| self.override_elapsed >= max_d)
@@ -2244,7 +2297,7 @@ impl PetController {
                         }
                     }
                     if let Some(nc) = next_click {
-                        self.execute_click_strike(nc.button, nc.x, nc.y, 1.7, now_ms);
+                        self.execute_click_strike(nc.button, nc.x, nc.y, 1.7);
                     } else {
                         self.start_crossfade(StateKey::Recover(self.current_clip), 0.2);
                     }
@@ -2273,11 +2326,15 @@ impl PetController {
             }
         }
 
-        let render_scale = eff_scale * 1.3;
+        let render_scale = eff_scale * RENDER_SCALE;
         let model_speed = ground_speed / render_scale.max(0.4);
 
+        // A settling cat is still circling a stationary pointer. Count that time
+        // toward rest instead of restarting the timer with each animated step.
+        if !self.grab_active && !self.rolling_active && self.override_clip.is_none() {
+            self.idle_elapsed += dt;
+        }
         if !dizzy_pinned && ground_speed > 9.0 {
-            self.idle_elapsed = 0.0;
             self.walk_off_dwell = 0.0;
 
             let run_dwell_need = 0.065 * (1.0 - clamp((model_speed - 172.0) / 80.0, 0.0, 1.0));
@@ -2320,16 +2377,22 @@ impl PetController {
                     0.12
                 };
                 self.current_clip = next_gait;
-                self.start_crossfade(StateKey::Gait(next_gait), blend_sec);
+                if self.override_clip.is_none() {
+                    self.start_crossfade(StateKey::Gait(next_gait), blend_sec);
+                }
             }
 
             let is_run = self.current_clip == ClipId::Run;
-            let base_stride = if is_run { 86.0 } else { 36.0 };
+            let base_stride = if is_run {
+                crate::clips::GALLOP_STRIDE
+            } else {
+                36.0
+            };
             let ease_rate = if is_run { 2.9 } else { 2.35 };
             let max_rate = if is_run { 4.6 } else { 3.6 };
 
             let stride_stretch = if is_run {
-                clamp(model_speed / (base_stride * ease_rate), 1.0, 1.8)
+                clamp(model_speed / (base_stride * ease_rate), 1.0, crate::clips::MAX_GALLOP_SCALE)
             } else {
                 clamp(model_speed / (base_stride * ease_rate), 0.72, 1.48)
             };
@@ -2380,9 +2443,8 @@ impl PetController {
             {
                 self.clip_phase = (self.clip_phase + dt * (ground_speed / 40.0).max(0.25)) % 1.0;
             } else {
-                self.idle_elapsed += dt;
-                let sit_after = 0.8;
-                let sleep_after = sit_after + self.settings.idle_sleep_seconds.max(1.2);
+                let sit_after = 1.0;
+                let sleep_after = 0.6 + self.settings.idle_sleep_seconds;
 
                 if self.idle_elapsed >= sleep_after {
                     if !matches!(self.current_clip, ClipId::LieDown | ClipId::Sleep) {
@@ -2452,7 +2514,13 @@ impl PetController {
             (goal_tip_x, goal_tip_y)
         };
 
-        let pointer_angle = (look_target_y - self.y).atan2(look_target_x - self.x);
+        let look_dy = look_target_y - self.y;
+        let pointer_angle = (if projected_follow {
+            look_dy / sin_pitch()
+        } else {
+            look_dy
+        })
+        .atan2(look_target_x - self.x);
         let gaze_diff = normalize_angle(pointer_angle - self.facing_angle);
         let awake_look = !matches!(self.current_clip, ClipId::Sleep | ClipId::LieDown)
             && !dizzy_pinned
@@ -2613,15 +2681,6 @@ impl PetController {
                 },
             );
 
-            if self.strike_screen_pt.is_some()
-                && matches!(
-                    active_clip,
-                    ClipId::LeftPaw | ClipId::RightPaw | ClipId::BothPaws
-                )
-            {
-                self.apply_click_strike_ik(&mut pose, active_clip, u, species, render_scale);
-            }
-
             if matches!(active_clip, ClipId::LeftPaw | ClipId::RightPaw)
                 && ground_speed > 32.0
                 && matches!(self.current_clip, ClipId::Walk | ClipId::Run)
@@ -2664,6 +2723,7 @@ impl PetController {
             pose
         };
 
+        let contact = raw_pose.vfx.paw_impact;
         let mut final_pose = if let Some(ref from_pose) = self.blend_from_pose {
             self.blend_elapsed += dt;
             if self.blend_elapsed >= self.blend_duration {
@@ -2694,7 +2754,7 @@ impl PetController {
         let dist_to_grab = (goal_tip_x - self.x).hypot(goal_tip_y - self.y);
         let grab_close_enough = self.grab_active
             && self.override_clip.is_none()
-            && dist_to_grab < base_reach + 120.0 * eff_scale;
+            && dist_to_grab < grab_reach + 120.0 * eff_scale;
         let target_grab_blend = if grab_close_enough { 1.0 } else { 0.0 };
         self.grab_blend +=
             (target_grab_blend - self.grab_blend) * (1.0 - (-dt / 0.075).exp());
@@ -2722,7 +2782,7 @@ impl PetController {
                 &stretch_pose,
                 self.grab_blend,
                 species,
-                eff_scale * 1.3,
+                render_scale,
             );
         } else if !self.grab_active && self.grab_screen_target.is_some() {
             self.grab_screen_target = None;
@@ -2809,9 +2869,9 @@ impl PetController {
                 let happy_bloom = quintic_blend_factor(clamp((u_m - 0.16) / 0.14, 0.0, 1.0))
                     * (1.0 - quintic_blend_factor(clamp((u_m - 0.66) / 0.16, 0.0, 1.0)));
                 final_pose.eye_happy = final_pose.eye_happy.max(happy_bloom);
-                if u_m > 0.06 && u_m < 0.95 {
+                if let Some(progress) = crate::clips::vocal_bubble_progress(u_m) {
                     final_pose.vfx.speech_bubble = Some(SpeechBubbleVfx {
-                        progress: (clamp((u_m - 0.06) / 0.89, 0.0, 1.0) * PI).sin(),
+                        progress,
                         loud: self.vocal_loud,
                         custom_text: None,
                     });
@@ -2836,7 +2896,17 @@ impl PetController {
             ground_speed,
             self.grab_blend > 0.15,
         );
+        // Solve the contacting paw after pose blends, squash and foot locking. Otherwise
+        // a turn or the last grounded walk frame can pull it off the click point.
+        if matches!(active_clip, ClipId::LeftPaw | ClipId::RightPaw | ClipId::BothPaws) {
+            let u = self.override_elapsed / active_clip.meta().duration;
+            final_pose.vfx.paw_impact = contact;
+            self.apply_click_strike_ik(&mut final_pose, active_clip, u, species, render_scale);
+        }
 
+        if self.blend_from_pose.is_some() || self.grab_blend > 0.005 {
+            restore_cat_tail(&mut final_pose, species.proportions.tail_length);
+        }
         self.last_evaluated_pose = Some(final_pose.clone());
         final_pose
     }
@@ -2893,7 +2963,7 @@ impl PetController {
         let mut target_fr = stretch.leg_fr.paw;
 
         if let Some((gx, gy)) = self.grab_screen_target {
-            let ground_y = self.y + 8.0 * render_scale;
+            let ground_y = self.y;
             let (raw_lx, raw_lz) = unproject_screen_to_local(
                 gx,
                 gy,
@@ -2973,7 +3043,7 @@ impl PetController {
             (target_weight - self.foot_pin_weight) * (1.0 - (-dt * rate).exp());
 
         let sin_pitch = 0.37460659;
-        let ground_y = self.y + 8.0 * render_scale;
+        let ground_y = self.y;
         let alpha = self.facing_angle + pose.spin_yaw_offset;
         let cos_a = alpha.cos();
         let sin_a = alpha.sin();
@@ -3016,6 +3086,14 @@ impl PetController {
         let leg_h = species.proportions.leg_length;
         let upper_l = leg_h * if is_locomoting { 0.64 } else { 0.56 };
         let lower_l = leg_h * if is_locomoting { 0.66 } else { 0.58 };
+        let gallop = self.override_clip.unwrap_or(self.current_clip) == ClipId::Run;
+        let solve_pinned = |hip, paw, bend| {
+            if gallop {
+                crate::clips::gallop_leg(hip, paw, bend)
+            } else {
+                solve_two_bone_ik(hip, paw, upper_l, lower_l, bend)
+            }
+        };
         let settled = !is_locomoting && self.yaw_vel.abs() < 0.35 && ground_speed < 3.5;
 
         for k in 0..4 {
@@ -3048,7 +3126,9 @@ impl PetController {
                     let pin = &mut self.foot_pins[k];
                     pin.stepping = false;
                     pin.was_grounded = false;
-                    pin.release_blend = (pin.release_blend - dt / 0.068).max(0.0);
+                    // The gallop curve already matches ground velocity at toe-off.
+                    let release_time = if gallop { 0.024 } else { 0.068 };
+                    pin.release_blend = (pin.release_blend - dt / release_time).max(0.0);
                     if pin.release_blend <= 0.01 {
                         pin.sx = ideal_sx;
                         pin.sy = ideal_sy;
@@ -3058,7 +3138,7 @@ impl PetController {
                     let released_paw = Vec3::new(slx, limb.paw.y, slz);
                     let blended_paw =
                         lerp_vec3(limb.paw, released_paw, self.foot_pin_weight * pin.release_blend);
-                    let solved = solve_two_bone_ik(limb.hip, blended_paw, upper_l, lower_l, bend_sign);
+                    let solved = solve_pinned(limb.hip, blended_paw, bend_sign);
                     match k {
                         0 => pose.leg_fl = solved,
                         1 => pose.leg_fr = solved,
@@ -3077,7 +3157,11 @@ impl PetController {
 
                 let (plx, plz) = screen_to_local(pin.sx, pin.sy);
                 let drift = (plx - limb.paw.x).hypot(plz - limb.paw.z);
-                let max_drift = if self.current_clip == ClipId::Run {
+                // When a fast turn exceeds the reach, slide the anchor a
+                // little instead of stretching the leg across the torso.
+                let max_drift = if gallop {
+                    2.5
+                } else if self.current_clip == ClipId::Run {
                     14.5
                 } else {
                     10.5
@@ -3091,7 +3175,7 @@ impl PetController {
                 let (slx, slz) = screen_to_local(pin.sx, pin.sy);
                 let pinned_paw = Vec3::new(slx, 0.0, slz);
                 let blended_paw = lerp_vec3(limb.paw, pinned_paw, self.foot_pin_weight);
-                let solved = solve_two_bone_ik(limb.hip, blended_paw, upper_l, lower_l, bend_sign);
+                let solved = solve_pinned(limb.hip, blended_paw, bend_sign);
                 match k {
                     0 => pose.leg_fl = solved,
                     1 => pose.leg_fr = solved,
@@ -3174,36 +3258,34 @@ impl PetController {
             impact.world_hit = Some((sx, sy));
         }
 
-        let hit_weight = if (0.16..=0.46).contains(&u) {
-            quintic_blend_factor((u - 0.16) / 0.3)
-        } else if u > 0.46 && u <= 0.86 {
-            1.0 - quintic_blend_factor((u - 0.46) / 0.4)
-        } else {
-            0.0
-        };
+        let hit_weight = quintic_blend_factor((u - 0.14) / (CONTACT_PHASE - 0.14))
+            * (1.0 - quintic_blend_factor((u - 0.53) / 0.33));
         if hit_weight <= 0.01 {
             return;
         }
 
-        let ground_y = self.y + 8.0 * render_scale;
-        let (raw_lx, raw_lz) = unproject_screen_to_local(
+        let ground_y = self.y;
+        let (mut raw_lx, mut raw_lz) = unproject_screen_to_local(
             sx,
             sy,
             self.x,
             ground_y,
-            self.facing_angle,
+            self.facing_angle + pose.spin_yaw_offset,
             render_scale,
-            0.4,
+            pose.jump_elevation,
         );
 
-        let max_reach =
-            species.proportions.torso_length * 0.5 + species.proportions.leg_length * 1.15;
+        // Invert the same ground-plane stretch as ProjectedRig::transform_body_vec.
+        let squash = pose.squash_y.max(0.75).sqrt();
+        raw_lx *= squash;
+        raw_lz *= squash;
+        let max_reach = CAT_PAW_REACH * 1.15;
         let hit_mag_raw = raw_lx.hypot(raw_lz);
         let hit_mag = if hit_mag_raw == 0.0 { 1.0 } else { hit_mag_raw };
         let clamped_mag = max_reach.min(hit_mag);
         let hit_local = Vec3::new(
             (raw_lx / hit_mag) * clamped_mag,
-            0.4,
+            0.0,
             3.0_f64.max((raw_lz / hit_mag) * clamped_mag),
         );
 
@@ -3211,8 +3293,14 @@ impl PetController {
         pose.chest.z += clamp((hit_local.z - pose.chest.z) * 0.18, -1.5, 3.2) * hit_weight;
 
         let leg_h = species.proportions.leg_length;
-        let upper_l = leg_h * 0.7;
-        let lower_l = leg_h * 0.72;
+        let upper_l = leg_h * 0.84;
+        let lower_l = leg_h * 0.86;
+        let shoulder = |joint: Vec3| {
+            // The supporting shoulder stays planted. Bring the striking shoulder
+            // forward with the chest instead of stretching only the forearm.
+            let extended = Vec3::new(pose.chest.x + joint.x * 0.72, pose.chest.y - 1.4, pose.chest.z);
+            lerp_vec3(joint, extended, hit_weight)
+        };
 
         if matches!(clip, ClipId::LeftPaw | ClipId::BothPaws) {
             let target_fl = lerp_vec3(
@@ -3228,7 +3316,7 @@ impl PetController {
                 ),
                 hit_weight,
             );
-            pose.leg_fl = solve_two_bone_ik(pose.leg_fl.hip, target_fl, upper_l, lower_l, -1.0);
+            pose.leg_fl = solve_two_bone_ik(shoulder(pose.leg_fl.hip), target_fl, upper_l, lower_l, -1.0);
         }
         if matches!(clip, ClipId::RightPaw | ClipId::BothPaws) {
             let target_fr = lerp_vec3(
@@ -3244,7 +3332,7 @@ impl PetController {
                 ),
                 hit_weight,
             );
-            pose.leg_fr = solve_two_bone_ik(pose.leg_fr.hip, target_fr, upper_l, lower_l, -1.0);
+            pose.leg_fr = solve_two_bone_ik(shoulder(pose.leg_fr.hip), target_fr, upper_l, lower_l, -1.0);
         }
 
         if let Some(ref mut impact) = pose.vfx.paw_impact {
@@ -3308,7 +3396,6 @@ impl PetController {
             next_saccade_in,
             auto_blink_elapsed,
             next_auto_blink_in,
-            click_aim_yaw,
             click_aim_timer,
             tail_side,
             tail_side_vel,
@@ -3326,9 +3413,6 @@ impl PetController {
             run_accel_dwell,
             run_overdrive,
             current_stride_scale,
-            current_move_speed,
-            dash_active,
-            dash_max_speed,
             override_clip,
             override_elapsed,
             override_locked_until,
@@ -3343,11 +3427,9 @@ impl PetController {
             last_sleep_sound_at,
             sleep_entered_at,
             loading_end_ms,
-            loading_duration_ms,
             loading_spinner_alpha,
             loading_spinner_phase,
             strike_screen_pt,
-            queued_click,
             click_ripples,
             rolling_active,
             roll_sign,
@@ -3475,9 +3557,9 @@ impl PetController {
             next_auto_blink_in, click_aim_timer, tail_side, tail_side_vel, ear_lag, ear_lag_vel,
             spine_bend, scale_multiplier, clip_phase, idle_elapsed, smooth_speed, smooth_fwd_speed,
             walk_off_dwell, run_accel_dwell, run_overdrive, current_stride_scale,
-            current_move_speed, dash_max_speed, override_elapsed, override_locked_until,
+            override_elapsed, override_locked_until,
             override_speed, meow_overlay_elapsed, fast_wake_hop_elapsed, purr_escape_elapsed,
-            last_sleep_sound_at, sleep_entered_at, loading_end_ms, loading_duration_ms,
+            last_sleep_sound_at, sleep_entered_at, loading_end_ms,
             loading_spinner_alpha, loading_spinner_phase, roll_phase, roll_vel, last_scroll_ms,
             blend_elapsed, blend_duration, foot_pin_weight, last_shake_at, &stage_viewport.0,
             &stage_viewport.1,
@@ -3491,10 +3573,8 @@ impl PetController {
         b.push(*last_facing_sign as i64 as u64);
         b.push(*hover_shrink as u64);
         b.push(*current_clip as u64);
-        b.push(*dash_active as u64);
         b.push(override_clip.map_or(u64::MAX, |c| c as u64));
         push_opt_f64(&mut b, *override_max_duration);
-        push_opt_f64(&mut b, *click_aim_yaw);
         b.push(*override_seq);
         b.push(*vocal_loud as u64);
         b.push(*grab_active as u64);
@@ -3514,12 +3594,6 @@ impl PetController {
             b.extend([p.x.to_bits(), p.y.to_bits(), p.t.to_bits()]);
         }
 
-        match queued_click {
-            None => b.push(0),
-            Some(q) => {
-                b.extend([1, q.button as i64 as u64, q.x.to_bits(), q.y.to_bits(), q.expires_at.to_bits()]);
-            }
-        }
         b.push(rapid_click_queue.len() as u64);
         for q in rapid_click_queue {
             b.extend([q.button as i64 as u64, q.x.to_bits(), q.y.to_bits(), q.expires_at.to_bits()]);
@@ -3602,16 +3676,28 @@ impl PetController {
         push_opt_str(&mut b, settings.custom_eye_color.as_deref());
         for &sv in [
             &settings.size, &settings.follow_speed, &settings.follow_distance,
-            &settings.volume, &settings.idle_sleep_seconds,
+            &settings.volume, &settings.interaction_volume, &settings.character_volume,
+            &settings.idle_sleep_seconds,
         ] {
             b.push(sv.to_bits());
         }
         b.extend([
             settings.sound_enabled as u64,
+            settings.interaction_sound_enabled as u64,
+            settings.character_sound_enabled as u64,
             settings.paused as u64,
             settings.show_pointer_dot as u64,
             settings.show_bones as u64,
         ]);
+        for kind in SoundKind::ALL {
+            let item = settings.sound(kind);
+            b.extend([item.enabled as u64, item.volume.to_bits()]);
+        }
+        if !settings.species_settings.is_empty() {
+            // Expose dormant profiles in the diagnostic fingerprint while keeping
+            // single-cat replay fixtures byte-identical.
+            push_str(&mut b, &serde_json::to_string(&settings.species_settings).expect("finite settings"));
+        }
         push_str(&mut b, &settings.language);
         b.push(sound_events.len() as u64);
         for ev in sound_events {

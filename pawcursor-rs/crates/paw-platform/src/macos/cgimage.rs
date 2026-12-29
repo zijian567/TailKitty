@@ -8,7 +8,8 @@
 use crate::{PresentOutcome, PresentTimingUs, PresenterTelemetry};
 use objc2::runtime::AnyObject;
 use objc2_quartz_core::CALayer;
-use paw_render::CpuFrameBuffer;
+use paw_core::LogicalRect;
+use paw_render::{swizzle_rgba_to_bgra_row, CpuFrameBuffer};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -107,6 +108,7 @@ extern "C" fn release_cg_buffer(info: *mut c_void, _data: *const c_void, _size: 
 
 pub struct PreparedCgImage {
     image: *mut c_void,
+    pub(super) crop: Option<LogicalRect>,
     pub export_us: f64,
 }
 
@@ -190,6 +192,14 @@ impl CgImagePresenter {
     /// Phase 1: Acquire a bounded buffer (strictly `in_flight_total < MAX_TOTAL_BUFFERS` across ALL generations!),
     /// swizzle premultiplied RGBA -> BGRA, and wrap in an sRGB `CGImage` BEFORE touching window geometry.
     pub fn prepare_frame(&mut self, frame: &CpuFrameBuffer) -> Result<Option<PreparedCgImage>, String> {
+        self.prepare(frame, false)
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        frame: &CpuFrameBuffer,
+        trim: bool,
+    ) -> Result<Option<PreparedCgImage>, String> {
         let t_export = Instant::now();
         let w = frame.physical_width();
         let h = frame.physical_height();
@@ -238,8 +248,33 @@ impl CgImagePresenter {
             (b, guard.generation)
         };
 
-        frame.write_premultiplied_bgra_strided(&mut buf, row_bytes);
-        let export_us = t_export.elapsed().as_secs_f64() * 1e6;
+        // Keep pool capacity and generation keyed to the full raster tier.
+        // Only the provider's readable extent varies with the pose.
+        let full = (0, 0, w as usize, h as usize);
+        let (x, y, width, height) = if trim {
+            super::visible_pixels::visible_pixels(frame.rgba_bytes(), w as usize, h as usize)
+        } else {
+            full
+        };
+        let stride = width * 4;
+        let image_len = stride * height;
+        let crop = if (x, y, width, height) == full {
+            frame.write_premultiplied_bgra_strided(&mut buf, row_bytes);
+            None
+        } else {
+            let src = frame.rgba_bytes();
+            for (i, dst) in buf[..image_len].chunks_exact_mut(stride).enumerate() {
+                let start = (y + i) * row_bytes + x * 4;
+                swizzle_rgba_to_bgra_row(&src[start..start + stride], dst);
+            }
+            let scale = frame.scale_factor();
+            Some(LogicalRect {
+                x: x as f64 / scale,
+                y: y as f64 / scale,
+                width: width as f64 / scale,
+                height: height as f64 / scale,
+            })
+        };
 
         let data_ptr = buf.as_ptr() as *const c_void;
         let packet = Box::new(RecycledBufferPacket {
@@ -252,18 +287,18 @@ impl CgImagePresenter {
 
         unsafe {
             let provider =
-                CGDataProviderCreateWithData(info_ptr, data_ptr, byte_len, release_cg_buffer);
+                CGDataProviderCreateWithData(info_ptr, data_ptr, image_len, release_cg_buffer);
             if provider.is_null() {
                 release_cg_buffer(info_ptr, data_ptr, byte_len);
                 return Err("CGDataProviderCreateWithData returned null".to_string());
             }
 
             let image = CGImageCreate(
-                w as usize,
-                h as usize,
+                width,
+                height,
                 8,
                 32,
-                row_bytes,
+                stride,
                 self.color_space,
                 BGRA_PREMUL_BITMAP_INFO,
                 provider,
@@ -277,7 +312,8 @@ impl CgImagePresenter {
                 return Err("CGImageCreate returned null".to_string());
             }
 
-            Ok(Some(PreparedCgImage { image, export_us }))
+            let export_us = t_export.elapsed().as_secs_f64() * 1e6;
+            Ok(Some(PreparedCgImage { image, crop, export_us }))
         }
     }
 

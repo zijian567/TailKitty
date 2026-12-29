@@ -1,4 +1,4 @@
-name: PawCursor v2 Dual-OS CI & Release
+name: TailKitty v2 Dual-OS CI & Release
 
 on:
   push:
@@ -19,6 +19,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -37,7 +40,7 @@ jobs:
           set -euo pipefail
           cargo test -p paw-core -p paw-audio -p paw-platform -p paw-app
           cargo test -p paw-render --lib
-          cargo test --release -p paw-render --test sdf_golden_parity -- --skip qa_sheets
+          cargo test --release -p paw-render --test sdf_golden_parity --test cat_layout --test cat_effects
           cargo test --release -p paw-render --test alloc_budget -- --nocapture
       - name: Run vendored cpal non-hardware unit & doc tests
         working-directory: pawcursor-rs/vendor/cpal-0.18.2
@@ -45,23 +48,29 @@ jobs:
           set -euo pipefail
           cargo test --lib -- --skip test_record --skip test_play
           cargo test --doc
-      - name: Build & verify ad-hoc Universal macOS PawCursor.app
+      - name: Build & verify ad-hoc Universal macOS app, DMG and ZIP
         env:
           PAWCURSOR_VERSION: "2.0.0"
           APPLE_SIGNING_IDENTITY: "-"
         run: |
           set -euo pipefail
-          chmod +x scripts/package-macos-universal.sh
+          chmod +x scripts/package-macos-universal.sh scripts/package-macos-dmg.sh
           ./scripts/package-macos-universal.sh
-          lipo -info dist/PawCursor.app/Contents/MacOS/PawCursor | grep -q "arm64"
-          lipo -info dist/PawCursor.app/Contents/MacOS/PawCursor | grep -q "x86_64"
-          codesign --verify --deep --strict --all-architectures --verbose=2 dist/PawCursor.app
+          lipo -info dist/TailKitty.app/Contents/MacOS/TailKitty | grep -q "arm64"
+          lipo -info dist/TailKitty.app/Contents/MacOS/TailKitty | grep -q "x86_64"
+          codesign --verify --deep --strict --all-architectures --verbose=2 dist/TailKitty.app
+          cd dist
+          for path in TailKitty.app/Contents/MacOS/TailKitty TailKitty-macos-universal.{zip,dmg}; do
+            grep -Fq "  $path" TailKitty-macos-universal.sha256
+          done
+          shasum -a 256 -c TailKitty-macos-universal.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: pawcursor-macos-universal-adhoc
+          name: tailkitty-macos-universal-adhoc
           path: |
-            dist/PawCursor-macos-universal.zip
-            dist/PawCursor-macos-universal.sha256
+            dist/TailKitty-macos-universal.dmg
+            dist/TailKitty-macos-universal.zip
+            dist/TailKitty-macos-universal.sha256
 
   windows-validate:
     name: Windows x64 Validation (MSVC Build, Tests & Strict PE Audit)
@@ -89,7 +98,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo test -p paw-core -p paw-audio -p paw-platform -p paw-app
           cargo test -p paw-render --lib
-          cargo test --release -p paw-render --test sdf_golden_parity -- --skip qa_sheets
+          cargo test --release -p paw-render --test sdf_golden_parity --test cat_layout --test cat_effects
           cargo test --release -p paw-render --test alloc_budget -- --nocapture
           cargo test --manifest-path vendor/cpal-0.18.2/Cargo.toml --lib -- --skip test_record --skip test_play
       - name: Build Windows x64 Release binary
@@ -138,18 +147,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          New-Item -ItemType Directory -Force -Path dist/PawCursor-win-x64 | Out-Null
-          Copy-Item "pawcursor-rs/target/x86_64-pc-windows-msvc/release/paw-app.exe" "dist/PawCursor-win-x64/PawCursor.exe"
-          Compress-Archive -Path "dist/PawCursor-win-x64/*" -DestinationPath "dist/PawCursor-windows-x64.zip" -Force
-          $exeHash = (Get-FileHash "dist/PawCursor-win-x64/PawCursor.exe" -Algorithm SHA256).Hash.ToLower()
-          $zipHash = (Get-FileHash "dist/PawCursor-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
-          @("$exeHash  PawCursor.exe", "$zipHash  PawCursor-windows-x64.zip") | Out-File -Encoding ascii "dist/PawCursor-windows-x64.sha256"
+          New-Item -ItemType Directory -Force -Path dist/TailKitty-win-x64 | Out-Null
+          Copy-Item "pawcursor-rs/target/x86_64-pc-windows-msvc/release/paw-app.exe" "dist/TailKitty-win-x64/TailKitty.exe"
+          Compress-Archive -Path "dist/TailKitty-win-x64/*" -DestinationPath "dist/TailKitty-windows-x64.zip" -Force
+          $exeHash = (Get-FileHash "dist/TailKitty-win-x64/TailKitty.exe" -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash "dist/TailKitty-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          @("$exeHash  TailKitty.exe", "$zipHash  TailKitty-windows-x64.zip") | Out-File -Encoding ascii "dist/TailKitty-windows-x64.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: pawcursor-windows-x64-unsigned
+          name: tailkitty-windows-x64-unsigned
           path: |
-            dist/PawCursor-windows-x64.zip
-            dist/PawCursor-windows-x64.sha256
+            dist/TailKitty-windows-x64.zip
+            dist/TailKitty-windows-x64.sha256
 
   release-macos:
     name: Formal Release — macOS Universal Signed & Notarized
@@ -159,6 +168,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -192,8 +204,9 @@ jobs:
           KEYCHAIN_PATH="${RUNNER_TEMP}/pawcursor-signing.keychain-db"
           KEYCHAIN_PASS="$(uuidgen)"
           CERT_PATH="${RUNNER_TEMP}/developer_id.p12"
+          NOTARY_ZIP="${RUNNER_TEMP}/TailKitty-app-notary.zip"
           cleanup() {
-            rm -f "${CERT_PATH}"
+            rm -f "${CERT_PATH}" "${NOTARY_ZIP}"
             security delete-keychain "${KEYCHAIN_PATH}" 2>/dev/null || true
           }
           trap cleanup EXIT
@@ -206,29 +219,43 @@ jobs:
           security list-keychain -d user -s "${KEYCHAIN_PATH}" login.keychain-db
           security set-key-partition-list -S apple-tool:,apple: -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
 
-          chmod +x scripts/package-macos-universal.sh
-          ./scripts/package-macos-universal.sh
+          chmod +x scripts/package-macos-universal.sh scripts/package-macos-dmg.sh
+          ./scripts/package-macos-universal.sh --app-only
 
-          codesign --verify --deep --strict --all-architectures --verbose=2 dist/PawCursor.app
-          codesign -dvv dist/PawCursor.app 2>&1 | grep -q "TeamIdentifier=${APPLE_NOTARY_TEAM_ID}"
+          codesign --verify --deep --strict --all-architectures --verbose=2 dist/TailKitty.app
+          codesign -dvv dist/TailKitty.app 2>&1 | grep -q "TeamIdentifier=${APPLE_NOTARY_TEAM_ID}"
 
-          xcrun notarytool submit dist/PawCursor-macos-universal.zip \
-            --apple-id "${APPLE_NOTARY_APPLE_ID}" \
-            --team-id "${APPLE_NOTARY_TEAM_ID}" \
-            --password "${APPLE_NOTARY_PASSWORD}" \
-            --wait
-          xcrun stapler staple dist/PawCursor.app
-          xcrun stapler validate dist/PawCursor.app
-          spctl --assess --type execute -vv dist/PawCursor.app
+          notarize_archive() {
+            xcrun notarytool submit "$1" \
+              --apple-id "${APPLE_NOTARY_APPLE_ID}" \
+              --team-id "${APPLE_NOTARY_TEAM_ID}" \
+              --password "${APPLE_NOTARY_PASSWORD}" \
+              --wait
+          }
+          ditto -c -k --sequesterRsrc --keepParent dist/TailKitty.app "${NOTARY_ZIP}"
+          notarize_archive "${NOTARY_ZIP}"
+          xcrun stapler staple dist/TailKitty.app
+          xcrun stapler validate dist/TailKitty.app
+          spctl --assess --type execute -vv dist/TailKitty.app
 
-          # Rebuild ZIP & regenerate SHA-256 checksums + exact post-staple measurements AFTER stapling!
-          rm -f dist/PawCursor-macos-universal.zip dist/PawCursor-macos-universal.sha256 dist/PawCursor-macos-universal-measurements.txt
-          ditto -c -k --sequesterRsrc --keepParent dist/PawCursor.app dist/PawCursor-macos-universal.zip
+          # Both downloads contain the stapled app. The signed DMG gets its own ticket.
+          ./scripts/package-macos-dmg.sh
+          dmg=dist/TailKitty-macos-universal.dmg
+          codesign --verify --strict --verbose=2 "$dmg"
+          codesign -dvv "$dmg" 2>&1 | grep -q "TeamIdentifier=${APPLE_NOTARY_TEAM_ID}"
+          notarize_archive "$dmg"
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          hdiutil verify "$dmg"
+          spctl --assess --type open --context context:primary-signature -vv "$dmg"
+
+          ditto -c -k --sequesterRsrc --keepParent dist/TailKitty.app dist/TailKitty-macos-universal.zip
           (
             cd dist
-            shasum -a 256 "PawCursor.app/Contents/MacOS/PawCursor" "PawCursor-macos-universal.zip" > PawCursor-macos-universal.sha256
+            shasum -a 256 TailKitty.app/Contents/MacOS/TailKitty TailKitty-macos-universal.zip TailKitty-macos-universal.dmg > TailKitty-macos-universal.sha256
+            shasum -a 256 -c TailKitty-macos-universal.sha256
           )
-          python3 - <<'PY' | tee dist/PawCursor-macos-universal-measurements.txt
+          python3 - <<'PY' | tee dist/TailKitty-macos-universal-measurements.txt
           import os, struct
           def dir_bytes(p):
               total = 0
@@ -238,15 +265,17 @@ jobs:
                       if not os.path.islink(fp):
                           total += os.path.getsize(fp)
               return total
-          app_dir = "dist/PawCursor.app"
-          uni_path = os.path.join(app_dir, "Contents/MacOS/PawCursor")
-          zip_path = "dist/PawCursor-macos-universal.zip"
+          app_dir = "dist/TailKitty.app"
+          uni_path = os.path.join(app_dir, "Contents/MacOS/TailKitty")
+          zip_path = "dist/TailKitty-macos-universal.zip"
           app_b = dir_bytes(app_dir)
           uni_b = os.path.getsize(uni_path)
           zip_b = os.path.getsize(zip_path)
+          dmg_b = os.path.getsize("dist/TailKitty-macos-universal.dmg")
           print(f"post_staple_app_bundle_bytes:       {app_b} ({app_b / 1048576:.16f} MiB)")
           print(f"post_staple_universal_binary_bytes: {uni_b} ({uni_b / 1048576:.16f} MiB)")
           print(f"post_staple_zip_archive_bytes:      {zip_b} ({zip_b / 1048576:.16f} MiB)")
+          print(f"post_staple_dmg_bytes:              {dmg_b} ({dmg_b / 1048576:.16f} MiB)")
           with open(uni_path, "rb") as f:
               magic, nfat = struct.unpack(">II", f.read(8))
               assert magic == 0xCAFEBABE, f"Expected FAT_MAGIC, got {magic:#x}"
@@ -256,14 +285,15 @@ jobs:
                   print(f"post_staple_slice_{names.get(cputype, hex(cputype))}: offset={offset} bytes={size} ({size / 1048576:.16f} MiB)")
           assert app_b <= 8_000_000, f"RFC F5 final macOS Universal .app exceeds 8 MB (8,000,000 B): {app_b}"
           PY
-          cat dist/PawCursor-macos-universal.sha256
+          cat dist/TailKitty-macos-universal.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: pawcursor-macos-universal-signed
+          name: tailkitty-macos-universal-signed
           path: |
-            dist/PawCursor-macos-universal.zip
-            dist/PawCursor-macos-universal.sha256
-            dist/PawCursor-macos-universal-measurements.txt
+            dist/TailKitty-macos-universal.dmg
+            dist/TailKitty-macos-universal.zip
+            dist/TailKitty-macos-universal.sha256
+            dist/TailKitty-macos-universal-measurements.txt
 
   release-windows:
     name: Formal Release — Windows x64 Authenticode Signed
@@ -290,8 +320,8 @@ jobs:
           Push-Location pawcursor-rs
           cargo build --release --target x86_64-pc-windows-msvc -p paw-app
           Pop-Location
-          New-Item -ItemType Directory -Force -Path dist/PawCursor-win-x64 | Out-Null
-          $outExe = (Resolve-Path ".").Path + "\dist\PawCursor-win-x64\PawCursor.exe"
+          New-Item -ItemType Directory -Force -Path dist/TailKitty-win-x64 | Out-Null
+          $outExe = (Resolve-Path ".").Path + "\dist\TailKitty-win-x64\TailKitty.exe"
           Copy-Item "pawcursor-rs/target/x86_64-pc-windows-msvc/release/paw-app.exe" $outExe
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw "signtool.exe not found in Windows SDK!" }
@@ -304,7 +334,7 @@ jobs:
             Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
           }
           # P1-R2-05 & P2-R2-04: Repeat authoritative PE manifest, import, subsystem & size-gate audit
-          # directly against the FINAL signed PawCursor.exe!
+          # directly against the FINAL signed TailKitty.exe!
           $mt = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\mt.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $mt) { throw "Required Windows SDK mt.exe not found in release-windows!" }
           $tmpManifest = Join-Path $env:RUNNER_TEMP "final_release.manifest"
@@ -328,20 +358,20 @@ jobs:
           if ($headers -notmatch "Windows GUI") { throw "Final signed PE is not Windows GUI subsystem!" }
           $exeBytes = (Get-Item $outExe).Length
           if ($exeBytes -gt 6000000) { throw "RFC F5 final Windows PE exceeds 6 MB (6,000,000 B): $exeBytes bytes!" }
-          Compress-Archive -Path "dist/PawCursor-win-x64/*" -DestinationPath "dist/PawCursor-windows-x64.zip" -Force
-          $zipBytes = (Get-Item "dist/PawCursor-windows-x64.zip").Length
+          Compress-Archive -Path "dist/TailKitty-win-x64/*" -DestinationPath "dist/TailKitty-windows-x64.zip" -Force
+          $zipBytes = (Get-Item "dist/TailKitty-windows-x64.zip").Length
           $exeHash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLower()
-          $zipHash = (Get-FileHash "dist/PawCursor-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
-          @("$exeHash  PawCursor.exe", "$zipHash  PawCursor-windows-x64.zip") | Out-File -Encoding ascii "dist/PawCursor-windows-x64.sha256"
+          $zipHash = (Get-FileHash "dist/TailKitty-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          @("$exeHash  TailKitty.exe", "$zipHash  TailKitty-windows-x64.zip") | Out-File -Encoding ascii "dist/TailKitty-windows-x64.sha256"
           @(
             "final_signed_exe_bytes: $exeBytes"
             "final_signed_zip_bytes: $zipBytes"
-          ) | Out-File -Encoding ascii "dist/PawCursor-windows-x64-measurements.txt"
-          Get-Content "dist/PawCursor-windows-x64-measurements.txt"
+          ) | Out-File -Encoding ascii "dist/TailKitty-windows-x64-measurements.txt"
+          Get-Content "dist/TailKitty-windows-x64-measurements.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: pawcursor-windows-x64-signed
+          name: tailkitty-windows-x64-signed
           path: |
-            dist/PawCursor-windows-x64.zip
-            dist/PawCursor-windows-x64.sha256
-            dist/PawCursor-windows-x64-measurements.txt
+            dist/TailKitty-windows-x64.zip
+            dist/TailKitty-windows-x64.sha256
+            dist/TailKitty-windows-x64-measurements.txt

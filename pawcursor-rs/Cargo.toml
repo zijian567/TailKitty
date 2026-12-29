@@ -12,7 +12,7 @@ exclude = ["vendor/cpal-0.18.2"]
 [workspace.package]
 version = "2.0.0"
 edition = "2021"
-authors = ["xzai"]
+authors = ["zijian567"]
 license = "MIT"
 
 [workspace.dependencies]

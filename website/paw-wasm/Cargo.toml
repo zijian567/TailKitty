@@ -1,0 +1,18 @@
+[package]
+name = "paw-wasm"
+version = "2.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+paw-core = { path = "../../pawcursor-rs/crates/paw-core" }
+paw-render = { path = "../../pawcursor-rs/crates/paw-render" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

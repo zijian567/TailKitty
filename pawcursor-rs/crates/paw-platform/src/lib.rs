@@ -1,4 +1,4 @@
-//! Native OS overlay presentation, Window Coordinator, and input adapters for PawCursor v2.
+//! Native OS overlay presentation, Window Coordinator, and input adapters for TailKitty v2.
 //! Zero WebView, zero winit, zero wgpu — single native event loop ownership per OS.
 
 pub mod coordinator;

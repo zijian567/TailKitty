@@ -65,7 +65,7 @@ fn real_time_callbacks_all_formats_have_zero_heap_allocations() {
 
     prod.push(AudioCommand::SetConfig { enabled: true, volume: 0.8 }).unwrap();
     for (i, &ev) in events.iter().enumerate() {
-        prod.push(AudioCommand::Trigger { seq: (i as u64) + 1, event: ev }).unwrap();
+        prod.push(AudioCommand::Trigger { seq: (i as u64) + 1, event: ev, revision: 0 }).unwrap();
     }
 
     ALLOCS.store(0, Ordering::SeqCst);
@@ -78,12 +78,22 @@ fn real_time_callbacks_all_formats_have_zero_heap_allocations() {
         process_audio_callback_i16(&mut cons, &mut synth, &mut i16_buf, 2, &mut scratch, &packed_rt_state);
         process_audio_callback_u16(&mut cons, &mut synth, &mut u16_buf, 2, &mut scratch, &packed_rt_state);
     }
+    prod.push(AudioCommand::SetConfig { enabled: false, volume: 0.01 }).unwrap();
+    for (i, &event) in events.iter().enumerate() {
+        prod.push(AudioCommand::Preview {
+            seq: (events.len() + i + 1) as u64,
+            event,
+            revision: 0,
+        }).unwrap();
+        process_audio_callback_f32(&mut cons, &mut synth, &mut f32_buf, 2, &packed_rt_state);
+    }
 
     ACTIVE.store(false, Ordering::SeqCst);
     let allocs = ALLOCS.load(Ordering::SeqCst);
     let bytes = BYTES.load(Ordering::SeqCst);
-    let (acked32, _, _) = unpack_rt_state(packed_rt_state.load(Ordering::Acquire));
-    assert_eq!(acked32, events.len() as u32);
+    let (acked32, voices, _) = unpack_rt_state(packed_rt_state.load(Ordering::Acquire));
+    assert_eq!(acked32, 2 * events.len() as u32);
+    assert_eq!(voices, 1);
     assert_eq!(allocs, 0, "Real-time audio callbacks must allocate 0 times (got {allocs} / {bytes} B)");
     assert_eq!(bytes, 0);
 }

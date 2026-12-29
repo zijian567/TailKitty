@@ -1,7 +1,10 @@
-//! Core enums, 16-clip metadata, 7-species IDs, 14-field v1-compatible `PetSettings`,
+//! Core enums, 16-clip metadata, v1-compatible `PetSettings`,
 //! and bit-exact Mulberry32 PRNG matching `src/engine/types.ts` & `src/engine/controller.ts`.
 
-use serde::{Deserialize, Serialize};
+use crate::controller::{SoundGroup, SoundKind};
+use crate::species::{species_by_id, SpeciesProfile, BLACK_CAT, BLACK_CAT_ID};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 pub const TAU: f64 = PI * 2.0;
@@ -286,66 +289,178 @@ impl ActionTriggerId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SpeciesId {
-    #[serde(rename = "black-cat")]
-    BlackCat,
-    #[serde(rename = "orange-tabby")]
-    OrangeTabby,
-    #[serde(rename = "brown-dog")]
-    BrownDog,
-    #[serde(rename = "pug-dog")]
-    PugDog,
-    #[serde(rename = "dachshund")]
-    Dachshund,
-    #[serde(rename = "golden-hamster")]
-    GoldenHamster,
-    #[serde(rename = "grey-rabbit")]
-    GreyRabbit,
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundLevel {
+    #[serde(skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "is_full_volume")]
+    pub volume: f64,
 }
 
-impl SpeciesId {
-    pub const ALL: [SpeciesId; 7] = [
-        SpeciesId::BlackCat,
-        SpeciesId::OrangeTabby,
-        SpeciesId::BrownDog,
-        SpeciesId::PugDog,
-        SpeciesId::Dachshund,
-        SpeciesId::GoldenHamster,
-        SpeciesId::GreyRabbit,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SpeciesId::BlackCat => "black-cat",
-            SpeciesId::OrangeTabby => "orange-tabby",
-            SpeciesId::BrownDog => "brown-dog",
-            SpeciesId::PugDog => "pug-dog",
-            SpeciesId::Dachshund => "dachshund",
-            SpeciesId::GoldenHamster => "golden-hamster",
-            SpeciesId::GreyRabbit => "grey-rabbit",
-        }
-    }
-
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "black-cat" => Some(SpeciesId::BlackCat),
-            "orange-tabby" => Some(SpeciesId::OrangeTabby),
-            "brown-dog" => Some(SpeciesId::BrownDog),
-            "pug-dog" => Some(SpeciesId::PugDog),
-            "dachshund" => Some(SpeciesId::Dachshund),
-            "golden-hamster" => Some(SpeciesId::GoldenHamster),
-            "grey-rabbit" => Some(SpeciesId::GreyRabbit),
-            _ => None,
-        }
+impl Default for SoundLevel {
+    fn default() -> Self {
+        Self { enabled: true, volume: 1.0 }
     }
 }
 
-/// 100% lossless v1-compatible 14-field `paw-settings.json` schema (RFC Clause F4).
+impl SoundLevel {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Named keys keep settings stable if the order of the UI controls changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundLevels {
+    #[serde(skip_serializing_if = "SoundLevel::is_default")]
+    click: SoundLevel,
+    #[serde(skip_serializing_if = "SoundLevel::is_default")]
+    scroll: SoundLevel,
+    #[serde(skip_serializing_if = "SoundLevel::is_default")]
+    drag: SoundLevel,
+    #[serde(skip_serializing_if = "SoundLevel::is_default")]
+    meow: SoundLevel,
+    #[serde(skip_serializing_if = "SoundLevel::is_default")]
+    purr: SoundLevel,
+    #[serde(skip_serializing_if = "SoundLevel::is_default")]
+    dizzy: SoundLevel,
+}
+
+impl SoundLevels {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Only the character voices travel with a pet. Click, scroll and drag stay
+/// in the active, top-level sound settings across every switch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+struct CharacterSounds {
+    #[serde(skip_serializing_if = "SoundLevel::is_default")]
+    meow: SoundLevel,
+    #[serde(skip_serializing_if = "SoundLevel::is_default")]
+    purr: SoundLevel,
+    #[serde(skip_serializing_if = "SoundLevel::is_default")]
+    dizzy: SoundLevel,
+}
+
+impl CharacterSounds {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeciesSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom_primary_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom_secondary_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom_eye_color: Option<String>,
+    size: f64,
+    #[serde(skip_serializing_if = "is_enabled")]
+    character_sound_enabled: bool,
+    #[serde(skip_serializing_if = "is_full_volume")]
+    character_volume: f64,
+    #[serde(skip_serializing_if = "CharacterSounds::is_default")]
+    sounds: CharacterSounds,
+}
+
+impl Default for SpeciesSettings {
+    fn default() -> Self {
+        Self {
+            custom_primary_color: None,
+            custom_secondary_color: None,
+            custom_eye_color: None,
+            size: 1.0,
+            character_sound_enabled: true,
+            character_volume: 1.0,
+            sounds: CharacterSounds::default(),
+        }
+    }
+}
+
+impl SpeciesSettings {
+    /// One list for both saving and restoring, without cloning the color strings.
+    fn swap_active(&mut self, active: &mut PetSettings) {
+        use std::mem::swap;
+        swap(&mut self.custom_primary_color, &mut active.custom_primary_color);
+        swap(&mut self.custom_secondary_color, &mut active.custom_secondary_color);
+        swap(&mut self.custom_eye_color, &mut active.custom_eye_color);
+        swap(&mut self.size, &mut active.size);
+        swap(&mut self.character_sound_enabled, &mut active.character_sound_enabled);
+        swap(&mut self.character_volume, &mut active.character_volume);
+        swap(&mut self.sounds.meow, &mut active.sounds.meow);
+        swap(&mut self.sounds.purr, &mut active.sounds.purr);
+        swap(&mut self.sounds.dizzy, &mut active.sounds.dizzy);
+    }
+
+    fn sanitize(&mut self) {
+        sanitize_hex_color(&mut self.custom_primary_color);
+        sanitize_hex_color(&mut self.custom_secondary_color);
+        sanitize_hex_color(&mut self.custom_eye_color);
+        self.size = clamp_finite(self.size, 0.5, 2.5, 1.0);
+        self.character_volume = clamp_finite(self.character_volume, 0.0, 1.0, 1.0);
+        for level in [&mut self.sounds.meow, &mut self.sounds.purr, &mut self.sounds.dizzy] {
+            level.volume = clamp_finite(level.volume, 0.0, 1.0, 1.0);
+        }
+    }
+}
+
+fn read_species_id<'de, D: Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    Ok(value.as_str().filter(|id| species_by_id(id).is_some()).unwrap_or(BLACK_CAT_ID).to_owned())
+}
+
+/// Recover valid fields independently. A damaged inactive profile must never
+/// discard the active pet, global preferences or the other archived profiles.
+fn read_species_settings<'de, D: Deserializer<'de>>(
+    de: D,
+) -> Result<BTreeMap<String, SpeciesSettings>, D::Error> {
+    let mut archive = BTreeMap::new();
+    let serde_json::Value::Object(entries) = serde_json::Value::deserialize(de)? else {
+        return Ok(archive);
+    };
+    for (id, value) in entries {
+        if species_by_id(&id).is_none() || !value.is_object() {
+            continue;
+        }
+        let sound = |key: &str| {
+            let level = &value["sounds"][key];
+            SoundLevel {
+                enabled: level["enabled"].as_bool().unwrap_or(true),
+                volume: level["volume"].as_f64().unwrap_or(1.0),
+            }
+        };
+        let mut profile = SpeciesSettings {
+            custom_primary_color: value["customPrimaryColor"].as_str().map(str::to_owned),
+            custom_secondary_color: value["customSecondaryColor"].as_str().map(str::to_owned),
+            custom_eye_color: value["customEyeColor"].as_str().map(str::to_owned),
+            size: value["size"].as_f64().unwrap_or(1.0),
+            character_sound_enabled: value["characterSoundEnabled"].as_bool().unwrap_or(true),
+            character_volume: value["characterVolume"].as_f64().unwrap_or(1.0),
+            sounds: CharacterSounds { meow: sound("meow"), purr: sound("purr"), dizzy: sound("dizzy") },
+        };
+        profile.sanitize();
+        if profile != SpeciesSettings::default() {
+            archive.insert(id, profile);
+        }
+    }
+    Ok(archive)
+}
+
+/// Keep the active pet in the original flat fields for compatibility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PetSettings {
+    #[serde(deserialize_with = "read_species_id")]
     pub species_id: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "read_species_settings")]
+    pub species_settings: BTreeMap<String, SpeciesSettings>,
     pub custom_primary_color: Option<String>,
     pub custom_secondary_color: Option<String>,
     pub custom_eye_color: Option<String>,
@@ -353,7 +468,17 @@ pub struct PetSettings {
     pub follow_speed: f64,
     pub follow_distance: f64,
     pub sound_enabled: bool,
+    #[serde(skip_serializing_if = "is_enabled")]
+    pub interaction_sound_enabled: bool,
+    #[serde(skip_serializing_if = "is_enabled")]
+    pub character_sound_enabled: bool,
     pub volume: f64,
+    #[serde(skip_serializing_if = "is_full_volume")]
+    pub interaction_volume: f64,
+    #[serde(skip_serializing_if = "is_full_volume")]
+    pub character_volume: f64,
+    #[serde(skip_serializing_if = "SoundLevels::is_default")]
+    pub sounds: SoundLevels,
     pub paused: bool,
     pub show_pointer_dot: bool,
     pub show_bones: bool,
@@ -364,7 +489,8 @@ pub struct PetSettings {
 impl Default for PetSettings {
     fn default() -> Self {
         Self {
-            species_id: "black-cat".to_string(),
+            species_id: BLACK_CAT_ID.to_owned(),
+            species_settings: BTreeMap::new(),
             custom_primary_color: None,
             custom_secondary_color: None,
             custom_eye_color: None,
@@ -372,7 +498,12 @@ impl Default for PetSettings {
             follow_speed: 1.0,
             follow_distance: 18.0,
             sound_enabled: true,
+            interaction_sound_enabled: true,
+            character_sound_enabled: true,
             volume: 0.72,
+            interaction_volume: 1.0,
+            character_volume: 1.0,
+            sounds: SoundLevels::default(),
             paused: false,
             show_pointer_dot: false,
             show_bones: false,
@@ -380,6 +511,14 @@ impl Default for PetSettings {
             language: "en".to_string(),
         }
     }
+}
+
+fn is_enabled(enabled: &bool) -> bool {
+    *enabled
+}
+
+fn is_full_volume(volume: &f64) -> bool {
+    *volume == 1.0
 }
 
 fn sanitize_hex_color(input: &mut Option<String>) {
@@ -409,14 +548,95 @@ fn clamp_finite(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
 }
 
 impl PetSettings {
-    pub fn resolved_species_id(&self) -> SpeciesId {
-        SpeciesId::from_str(&self.species_id).unwrap_or(SpeciesId::BlackCat)
+    pub fn species(&self) -> &'static SpeciesProfile {
+        species_by_id(&self.species_id).unwrap_or(&BLACK_CAT)
+    }
+
+    pub fn switch_species(&mut self, id: &str) {
+        if self.species_id == id || species_by_id(id).is_none() {
+            return;
+        }
+        self.sanitize();
+        if self.species_id == id {
+            return;
+        }
+        let mut profile = self.species_settings.remove(id).unwrap_or_default();
+        profile.swap_active(self);
+        let previous_id = std::mem::replace(&mut self.species_id, id.to_owned());
+        if profile != SpeciesSettings::default() {
+            self.species_settings.insert(previous_id, profile);
+        }
+    }
+
+    pub fn reset_active_species(&mut self) {
+        self.species_settings.remove(&self.species_id);
+        SpeciesSettings::default().swap_active(self);
+    }
+
+    pub fn sound(&self, kind: SoundKind) -> &SoundLevel {
+        match kind {
+            SoundKind::Click => &self.sounds.click,
+            SoundKind::Scroll => &self.sounds.scroll,
+            SoundKind::Drag => &self.sounds.drag,
+            SoundKind::Meow => &self.sounds.meow,
+            SoundKind::Purr => &self.sounds.purr,
+            SoundKind::Dizzy => &self.sounds.dizzy,
+        }
+    }
+
+    pub fn sound_mut(&mut self, kind: SoundKind) -> &mut SoundLevel {
+        match kind {
+            SoundKind::Click => &mut self.sounds.click,
+            SoundKind::Scroll => &mut self.sounds.scroll,
+            SoundKind::Drag => &mut self.sounds.drag,
+            SoundKind::Meow => &mut self.sounds.meow,
+            SoundKind::Purr => &mut self.sounds.purr,
+            SoundKind::Dizzy => &mut self.sounds.dizzy,
+        }
+    }
+
+    /// Group × item gain, leaving master gain to the audio engine. A preview
+    /// reads this same value regardless of the three switch positions.
+    pub fn sound_volume(&self, kind: SoundKind) -> f64 {
+        self.sound_group_volume(kind.group()) * clamp_finite(self.sound(kind).volume, 0.0, 1.0, 1.0)
+    }
+
+    pub fn sound_is_enabled(&self, kind: SoundKind) -> bool {
+        self.sound_group_enabled(kind.group())
+            && self.volume > 0.0
+            && self.sound(kind).enabled
+            && self.sound_volume(kind) > 0.0
+    }
+
+    /// Independent gain saved for the group, including while it is muted.
+    pub fn sound_group_volume(&self, group: SoundGroup) -> f64 {
+        let volume = match group {
+            SoundGroup::Interaction => self.interaction_volume,
+            SoundGroup::Character => self.character_volume,
+        };
+        clamp_finite(volume, 0.0, 1.0, 1.0)
+    }
+
+    pub fn sound_group_enabled(&self, group: SoundGroup) -> bool {
+        self.sound_enabled
+            && self.sound_group_volume(group) > 0.0
+            && match group {
+                SoundGroup::Interaction => self.interaction_sound_enabled,
+                SoundGroup::Character => self.character_sound_enabled,
+            }
     }
 
     pub fn sanitize(&mut self) {
-        if SpeciesId::from_str(&self.species_id).is_none() {
-            self.species_id = "black-cat".to_string();
+        if species_by_id(&self.species_id).is_none() {
+            BLACK_CAT_ID.clone_into(&mut self.species_id);
         }
+        self.species_settings.retain(|id, profile| {
+            if id == &self.species_id || species_by_id(id).is_none() {
+                return false;
+            }
+            profile.sanitize();
+            *profile != SpeciesSettings::default()
+        });
         sanitize_hex_color(&mut self.custom_primary_color);
         sanitize_hex_color(&mut self.custom_secondary_color);
         sanitize_hex_color(&mut self.custom_eye_color);
@@ -424,6 +644,12 @@ impl PetSettings {
         self.follow_speed = clamp_finite(self.follow_speed, 0.35, 2.5, 1.0);
         self.follow_distance = clamp_finite(self.follow_distance, 0.0, 120.0, 18.0);
         self.volume = clamp_finite(self.volume, 0.0, 1.0, 0.72);
+        self.interaction_volume = self.sound_group_volume(SoundGroup::Interaction);
+        self.character_volume = self.sound_group_volume(SoundGroup::Character);
+        for kind in SoundKind::ALL {
+            let level = self.sound_mut(kind);
+            level.volume = clamp_finite(level.volume, 0.0, 1.0, 1.0);
+        }
         self.idle_sleep_seconds = clamp_finite(self.idle_sleep_seconds, 0.5, 60.0, 1.6);
         if self.language != "zh" && self.language != "en" {
             self.language = "en".to_string();
