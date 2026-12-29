@@ -226,7 +226,12 @@ export function WindowsLogo({ className = "h-4 w-4" }: { className?: string }) {
 
 export function GitHubLogo({ className = "h-5 w-5" }: { className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={`shrink-0 ${className}`}
+    >
       <path
         fillRule="evenodd"
         clipRule="evenodd"

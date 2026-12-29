@@ -90,96 +90,98 @@
   }
 }
 
-.edge-pad {
-  padding-inline: var(--edge);
-}
+@layer components {
+  .edge-pad {
+    padding-inline: var(--edge);
+  }
 
-.type-mono {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
+  .type-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
 
-.hero-h1 {
-  font-size: clamp(40px, 5.2vw, 62px);
-  line-height: 1.04;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  text-wrap: balance;
-}
+  .hero-h1 {
+    font-size: clamp(40px, 5.2vw, 62px);
+    line-height: 1.04;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+  }
 
-.hero-price {
-  font-size: clamp(48px, 4.4vw, 64px);
-  line-height: 0.92;
-  font-weight: 700;
-  letter-spacing: -0.04em;
-}
+  .hero-price {
+    font-size: clamp(48px, 4.4vw, 64px);
+    line-height: 0.92;
+    font-weight: 700;
+    letter-spacing: -0.04em;
+  }
 
-.scene-h2 {
-  font-size: clamp(28px, 3vw, 44px);
-  line-height: 1.1;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  text-wrap: balance;
-}
+  .scene-h2 {
+    font-size: clamp(28px, 3vw, 44px);
+    line-height: 1.1;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    text-wrap: balance;
+  }
 
-.shot-frame {
-  border: 6px solid var(--paper);
-  border-radius: 28px;
-  background-color: var(--paper);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.11);
-}
+  .shot-frame {
+    border: 6px solid var(--paper);
+    border-radius: 28px;
+    background-color: var(--paper);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.11);
+  }
 
-/* Pill navigation & buttons matching catcursor.space */
-.pill-nav {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 44px;
-  padding: 0 18px;
-  border-radius: 22px;
-  background-color: var(--paper);
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 700;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 0.15s ease, transform 0.12s ease;
-}
+  /* Pill navigation & buttons matching catcursor.space */
+  .pill-nav {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 44px;
+    padding: 0 18px;
+    border-radius: 22px;
+    background-color: var(--paper);
+    color: var(--ink);
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.15s ease, transform 0.12s ease;
+  }
 
-.pill-nav:hover {
-  background-color: var(--dim);
-}
+  .pill-nav:hover {
+    background-color: var(--dim);
+  }
 
-.pill-nav:active {
-  background-color: var(--line);
-  transform: scale(0.98);
-}
+  .pill-nav:active {
+    background-color: var(--line);
+    transform: scale(0.98);
+  }
 
-.pill-amber {
-  background-color: var(--amber);
-  color: var(--ink);
-}
+  .pill-amber {
+    background-color: var(--amber);
+    color: var(--ink);
+  }
 
-.pill-amber:hover {
-  background-color: var(--amber-hover);
-}
+  .pill-amber:hover {
+    background-color: var(--amber-hover);
+  }
 
-.pill-amber:active {
-  background-color: var(--amber-active);
-}
+  .pill-amber:active {
+    background-color: var(--amber-active);
+  }
 
-.pill-ink {
-  background-color: var(--ink);
-  color: var(--paper);
-}
+  .pill-ink {
+    background-color: var(--ink);
+    color: var(--paper);
+  }
 
-.pill-ink:hover {
-  background-color: #242423;
-}
+  .pill-ink:hover {
+    background-color: #242423;
+  }
 
-.pill-ink:active {
-  background-color: #363634;
+  .pill-ink:active {
+    background-color: #363634;
+  }
 }
 
 /* Tilted masking tape + swaying feather cat toy on hero card */
