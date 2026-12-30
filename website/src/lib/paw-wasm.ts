@@ -21,6 +21,25 @@ export type ActionTriggerId =
 export interface PawWasmExports {
   memory: WebAssembly.Memory;
 
+  preview_slot_alloc(seed: number): number;
+  preview_slot_free(slotIdx: number): void;
+  preview_slot_render(
+    slotIdx: number,
+    speciesIdx: number,
+    primaryRgb: number,
+    eyeRgb: number,
+    clipIdx: number,
+    dirIdx: number,
+    dtSec: number,
+    speed: number,
+    showBones: number,
+    logicalW: number,
+    logicalH: number,
+    dpr: number,
+    scaleMult: number,
+  ): number;
+  preview_last_phase(): number;
+
   clip_render(
     speciesIdx: number,
     primaryRgb: number,
@@ -53,6 +72,12 @@ export interface PawWasmExports {
   clip_buf_height(): number;
   clip_buf_len(): number;
 
+  pg_set_stage_insets(
+    top: number,
+    right: number,
+    bottom: number,
+    left: number,
+  ): void;
   pg_init(width: number, height: number, dpr: number, nowMs: number): void;
   pg_init_ambient(width: number, height: number, dpr: number, nowMs: number): void;
   pg_resize(width: number, height: number, dpr: number, nowMs: number): void;
@@ -94,6 +119,7 @@ export interface PawWasmExports {
 }
 
 export const USE_DEFAULT_COLOR = 0xffffffff;
+export const DIR_DESKTOP_DEFAULT = 255;
 
 let wasmPromise: Promise<PawWasmExports> | null = null;
 let wasmCached: PawWasmExports | null = null;
@@ -107,7 +133,7 @@ export function loadPawWasm(): Promise<PawWasmExports> {
   if (wasmPromise) return wasmPromise;
 
   wasmPromise = (async () => {
-    const resp = await fetch("/wasm/paw_wasm.wasm?v=2.0.5");
+    const resp = await fetch("/wasm/paw_wasm.wasm?v=2.0.6");
     if (!resp.ok) {
       wasmPromise = null;
       throw new Error(`Failed to fetch paw_wasm.wasm: HTTP ${resp.status}`);
@@ -188,9 +214,10 @@ const DIR_ORDER: Direction8[] = [
   "down-right",
 ];
 
-export function dirToIdx(dir: Direction8): number {
+export function dirToIdx(dir?: Direction8 | "desktop"): number {
+  if (!dir || dir === "desktop") return DIR_DESKTOP_DEFAULT;
   const idx = DIR_ORDER.indexOf(dir);
-  return idx >= 0 ? idx : 7;
+  return idx >= 0 ? idx : DIR_DESKTOP_DEFAULT;
 }
 
 export function idxToDir(idx: number): Direction8 {

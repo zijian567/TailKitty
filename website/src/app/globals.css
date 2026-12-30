@@ -41,7 +41,7 @@
     color: var(--ink);
     font-family: var(--font-sans);
     font-weight: 500;
-    scrollbar-gutter: stable;
+    scrollbar-gutter: auto;
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
@@ -70,23 +70,25 @@
     outline-offset: 2px;
   }
 
-  ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
+  @media (any-pointer: fine) {
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
 
-  ::-webkit-scrollbar-track {
-    background: var(--ground);
-  }
+    ::-webkit-scrollbar-track {
+      background: var(--ground);
+    }
 
-  ::-webkit-scrollbar-thumb {
-    background: #c8c8c4;
-    border: 2px solid var(--ground);
-    border-radius: 99px;
-  }
+    ::-webkit-scrollbar-thumb {
+      background: #c8c8c4;
+      border: 2px solid var(--ground);
+      border-radius: 99px;
+    }
 
-  ::-webkit-scrollbar-thumb:hover {
-    background: #a8a8a3;
+    ::-webkit-scrollbar-thumb:hover {
+      background: #a8a8a3;
+    }
   }
 }
 
@@ -305,6 +307,8 @@ html.playground-play-lock {
   overflow-x: auto;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
 }
 
 .strip-scroll::-webkit-scrollbar {

@@ -201,18 +201,23 @@ function SpriteStripRowInner({
 
         <canvas
           ref={canvasRef}
-          style={{ width: totalW, height: totalH }}
+          style={{
+            width: `${totalW}px`,
+            maxWidth: "100%",
+            height: "auto",
+            aspectRatio: `${totalW} / ${totalH}`,
+          }}
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             const lx = e.clientX - rect.left;
             const ly = e.clientY - rect.top;
             const col = Math.min(
               gridLayout.cols - 1,
-              Math.max(0, Math.floor(lx / gridLayout.cellW)),
+              Math.max(0, Math.floor((lx / Math.max(1, rect.width)) * gridLayout.cols)),
             );
             const row = Math.min(
               rows - 1,
-              Math.max(0, Math.floor(ly / gridLayout.cellH)),
+              Math.max(0, Math.floor((ly / Math.max(1, rect.height)) * rows)),
             );
             const sampleIdx = Math.min(
               sampleCount - 1,

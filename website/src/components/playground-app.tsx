@@ -146,7 +146,9 @@ export function PlaygroundApp() {
   const catCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const cursorDotRef = React.useRef<HTMLDivElement | null>(null);
   const wasmRef = React.useRef<PawWasmExports | null>(null);
+  const headerRef = React.useRef<HTMLElement | null>(null);
   const mainPlayRef = React.useRef<HTMLElement | null>(null);
+  const movesDockRef = React.useRef<HTMLDivElement | null>(null);
 
   // Mock macOS desktop file: meow.txt
   const [filePos, setFilePos] = React.useState<{ x: number; y: number } | null>(
@@ -225,6 +227,24 @@ export function PlaygroundApp() {
       document.documentElement.classList.remove("playground-play-lock");
       document.documentElement.classList.remove("playground-live");
     };
+  }, [view]);
+
+  // Re-measure live header & bottom dock stage insets whenever entering `play` view
+  React.useEffect(() => {
+    if (view !== "play") return;
+    const wasm = wasmRef.current;
+    if (!wasm) return;
+    const headerBottom =
+      headerRef.current?.getBoundingClientRect().bottom ??
+      (window.innerWidth < 1024 ? 124 : 74);
+    const dockHeight =
+      movesDockRef.current?.getBoundingClientRect().height ?? 126;
+    wasm.pg_set_stage_insets(
+      Math.max(68, Math.round(headerBottom + 18)),
+      32,
+      Math.max(124, Math.round(dockHeight + 24)),
+      32,
+    );
   }, [view]);
 
   // Position meow.txt cleanly inside `<main>` on initial mount & clamp on resize
@@ -366,12 +386,27 @@ export function PlaygroundApp() {
         : "rgba(76, 76, 74, 0.85)";
     };
 
+    const syncStageInsets = (wasm: PawWasmExports) => {
+      const headerBottom =
+        headerRef.current?.getBoundingClientRect().bottom ??
+        (window.innerWidth < 1024 ? 124 : 74);
+      const dockHeight =
+        movesDockRef.current?.getBoundingClientRect().height ?? 126;
+      wasm.pg_set_stage_insets(
+        Math.max(68, Math.round(headerBottom + 18)),
+        32,
+        Math.max(124, Math.round(dockHeight + 24)),
+        32,
+      );
+    };
+
     const syncViewport = () => {
       const wasm = wasmRef.current;
       if (!wasm) return;
       const w = window.innerWidth;
       const h = window.innerHeight;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      syncStageInsets(wasm);
       wasm.pg_resize(w, h, dpr, performance.now());
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
@@ -395,7 +430,6 @@ export function PlaygroundApp() {
         return;
       }
 
-      wasm.pg_set_hover_shrink(overUi ? 1 : 0);
       wasm.pg_pointer_move(e.clientX, e.clientY, performance.now());
     };
 
@@ -533,6 +567,7 @@ export function PlaygroundApp() {
       const initH = window.innerHeight;
       const initDpr = Math.min(window.devicePixelRatio || 1, 2);
       const initNow = performance.now();
+      syncStageInsets(wasm);
       wasm.pg_init(initW, initH, initDpr, initNow);
       canvas.style.width = `${initW}px`;
       canvas.style.height = `${initH}px`;
@@ -723,7 +758,7 @@ export function PlaygroundApp() {
     <div
       className={`relative bg-[#eaeaea] text-[#050505] select-none ${
         view === "play"
-          ? "flex h-dvh w-full touch-none flex-col overflow-hidden"
+          ? "flex h-dvh w-full flex-col overflow-hidden"
           : "min-h-dvh w-full overflow-x-clip"
       }`}
     >
@@ -750,6 +785,7 @@ export function PlaygroundApp() {
       {/* RESPONSIVE TOP BAR (`header`, single row on lg+, clean 2-row < lg)  */}
       {/* =================================================================== */}
       <header
+        ref={headerRef}
         data-ui-chrome="true"
         className="relative z-30 w-full shrink-0 px-3 pt-2.5 pb-1.5 sm:px-6 lg:py-0"
       >
@@ -888,12 +924,10 @@ export function PlaygroundApp() {
                       primaryColor={sw.id.endsWith("-default") ? null : sw.primary}
                       eyeColor={sw.id.endsWith("-default") ? null : sw.eye}
                       clip="idle"
-                      direction="down-left"
                       fixedPhase={0.15}
-                      headOnly={true}
-                      scale={0.46}
-                      width={44}
-                      height={44}
+                      scale={0.42}
+                      width={42}
+                      height={42}
                       ariaLabel={zh ? sp.nameZh : sp.nameEn}
                     />
                   </button>
@@ -968,12 +1002,12 @@ export function PlaygroundApp() {
           </nav>
         </div>
 
-        {/* Mobile & Tablet (`< lg`) 2nd Row: 3 Cats + All 5 Swatches Always Visible & >= 44px Touch Targets! */}
-        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-full bg-[#f6f6f3]/85 px-2.5 py-1 lg:hidden">
+        {/* Mobile & Tablet (`< lg`) 2nd Row: All 3 Full-Body Mini Cats + All 5 Swatches Fit Cleanly on 375px with Zero Scrollbar! */}
+        <div className="mt-1.5 flex items-center justify-between gap-1.5 rounded-full bg-[#f6f6f3]/90 px-2 py-1 lg:hidden">
           <div
             role="group"
             aria-label={zh ? "选择猫咪角色" : "Choose cat"}
-            className="flex shrink-0 items-center gap-1"
+            className="flex shrink-0 items-center gap-0.5"
           >
             {SPECIES_CATALOG.map((sp) => {
               const active = sp.id === speciesId;
@@ -992,7 +1026,7 @@ export function PlaygroundApp() {
                       audioSynth.play("meow", volume / 100, sp.id, true);
                     }
                   }}
-                  className={`flex h-[44px] w-[44px] items-center justify-center rounded-full ${
+                  className={`flex h-[40px] w-[40px] items-center justify-center rounded-full ${
                     active
                       ? "bg-[#eaeaea] ring-2 ring-[#e9b53a]"
                       : "bg-transparent"
@@ -1003,12 +1037,10 @@ export function PlaygroundApp() {
                     primaryColor={sw.id.endsWith("-default") ? null : sw.primary}
                     eyeColor={sw.id.endsWith("-default") ? null : sw.eye}
                     clip="idle"
-                    direction="down-left"
                     fixedPhase={0.15}
-                    headOnly={true}
-                    scale={0.44}
-                    width={42}
-                    height={42}
+                    scale={0.4}
+                    width={38}
+                    height={38}
                     ariaLabel={zh ? sp.nameZh : sp.nameEn}
                   />
                 </button>
@@ -1016,10 +1048,15 @@ export function PlaygroundApp() {
             })}
           </div>
 
+          <span
+            aria-hidden="true"
+            className="h-5 w-px shrink-0 bg-[#d4d4d1]"
+          />
+
           <div
             role="group"
             aria-label={zh ? "切换毛色色卡" : "Choose coat swatch"}
-            className="flex items-center gap-0.5 overflow-x-auto"
+            className="strip-scroll flex items-center gap-0.5"
           >
             {currentSpecies.swatches.map((sw) => {
               const active = sw.id === currentSwatch.id;
@@ -1035,10 +1072,10 @@ export function PlaygroundApp() {
                       [currentSpecies.id]: sw.id,
                     }))
                   }
-                  className="flex h-[44px] w-[40px] shrink-0 items-center justify-center rounded-full"
+                  className="flex h-[40px] w-[36px] shrink-0 items-center justify-center rounded-full"
                 >
                   <span
-                    className={`flex h-7 w-7 items-center justify-center rounded-full border border-black/20 ${
+                    className={`flex h-6.5 w-6.5 items-center justify-center rounded-full border border-black/20 ${
                       active ? "ring-2 ring-[#e9b53a] ring-offset-1" : ""
                     }`}
                     style={{ backgroundColor: sw.primary }}
@@ -1060,6 +1097,9 @@ export function PlaygroundApp() {
       {/* =================================================================== */}
       {view === "play" ? (
         <main ref={mainPlayRef} className="relative min-h-0 flex-1 w-full">
+          {/* Dedicated touch-none interactive stage surface (sibling to #moves so #moves can pan-x!) */}
+          <div aria-hidden="true" className="absolute inset-0 z-0 touch-none" />
+
           {/* Top-right Mock macOS Desktop File: meow.txt (`.file`) */}
           {filePos && (
             <div
@@ -1493,12 +1533,13 @@ export function PlaygroundApp() {
           {/* BOTTOM 11-ACTION DOCK (`#moves`, swipeable tray <xl, 11-col xl) */}
           {/* =============================================================== */}
           <div
+            ref={movesDockRef}
             data-ui-chrome="true"
             className="absolute inset-x-3 bottom-3 z-10 mx-auto max-w-[1240px] sm:inset-x-5 sm:bottom-5"
           >
             <div
               id="moves"
-              className="strip-scroll rounded-[24px] bg-[#f6f6f3]/80 px-2 py-1 backdrop-blur-xs xl:rounded-none xl:bg-transparent xl:p-0 xl:backdrop-blur-none"
+              className="strip-scroll touch-pan-x rounded-[24px] bg-[#f6f6f3]/80 px-2 py-1 backdrop-blur-xs xl:rounded-none xl:bg-transparent xl:p-0 xl:backdrop-blur-none"
             >
               <div className="flex items-end gap-1 xl:grid xl:grid-cols-11 xl:gap-0">
                 {DOCK_MOVES.map((item) => {
@@ -1532,7 +1573,6 @@ export function PlaygroundApp() {
                           primaryColor={primaryOverride}
                           eyeColor={eyeOverride}
                           clip={item.previewClip}
-                          direction="down-left"
                           fixedPhase={
                             isHovered || isOn ? undefined : item.previewPhase
                           }
@@ -1598,14 +1638,14 @@ export function PlaygroundApp() {
                   // ignore
                 }
               }}
-              className="relative flex h-[340px] w-full cursor-grab items-center justify-center active:cursor-grabbing sm:h-[440px]"
+              className="relative mx-auto flex aspect-[420/340] w-full max-w-[430px] touch-none cursor-grab items-center justify-center active:cursor-grabbing"
             >
               {/* Shaded 3D Platform Disc + 8 Inset Directional Dots */}
               <svg
                 viewBox="0 0 460 210"
                 fill="none"
                 aria-hidden="true"
-                className="pointer-events-none absolute top-[62%] left-1/2 w-[min(92%,450px)] -translate-x-1/2 -translate-y-1/2"
+                className="pointer-events-none absolute top-[64%] left-1/2 w-[92%] -translate-x-1/2 -translate-y-1/2"
               >
                 {/* 3D disc base rim thickness */}
                 <ellipse
@@ -1640,8 +1680,8 @@ export function PlaygroundApp() {
                 })}
               </svg>
 
-              {/* Full-Scale Real-WASM Stage Cat */}
-              <div className="pointer-events-none relative z-10 -mt-8 sm:-mt-10">
+              {/* Desktop-Proportional Real-WASM Stage Cat (locked 1:1 with disc on all screen widths!) */}
+              <div className="pointer-events-none relative z-10 -mt-[7%] flex w-[76%] items-center justify-center">
                 <CatCanvas
                   speciesId={currentSpecies.id}
                   primaryColor={primaryOverride}
@@ -1652,10 +1692,9 @@ export function PlaygroundApp() {
                   paused={!sheetPlaying}
                   fixedPhase={sheetPlaying ? undefined : sheetPhase}
                   showBones={showBones}
-                  scale={2.36}
-                  width={460}
-                  height={400}
-                  className="h-auto max-w-full"
+                  scale={1.45}
+                  width={326}
+                  height={276}
                   onPhaseTick={handleStagePhaseTick}
                   ariaLabel={
                     zh
@@ -1790,8 +1829,8 @@ export function PlaygroundApp() {
                 />
               </div>
 
-              {/* `#aim`: 144px 3x3 `#dirs` pad + `#opts` (Speed pills + clean single-language Show bones) */}
-              <div className="grid grid-cols-[144px_minmax(0,1fr)] items-start gap-5 sm:gap-6">
+              {/* `#aim`: 144px 3x3 `#dirs` pad + `#opts` (Speed pills fit 1 row even on 375px + clean Show bones) */}
+              <div className="grid grid-cols-[144px_minmax(0,1fr)] items-start gap-3.5 sm:gap-6">
                 <div className="grid grid-cols-3 gap-[6px]">
                   {DIRS_PAD.map((cell) => {
                     if (cell.dir === "center") {
@@ -1849,7 +1888,7 @@ export function PlaygroundApp() {
                           type="button"
                           aria-pressed={active}
                           onClick={() => setSheetSpeed(sp)}
-                          className={`inline-flex h-[44px] items-center justify-center rounded-[22px] px-3.5 text-[15px] tabular-nums transition-colors ${
+                          className={`inline-flex h-[44px] items-center justify-center rounded-[22px] px-3 text-[15px] tabular-nums transition-colors sm:px-3.5 ${
                             active
                               ? "bg-[#e9b53a] font-bold text-[#050505]"
                               : "bg-[#f6f6f3] font-medium text-[#4c4c4a] hover:bg-[#dcdcd9] hover:text-[#050505]"

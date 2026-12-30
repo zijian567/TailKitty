@@ -12,7 +12,6 @@ import {
   type PawWasmExports,
 } from "@/lib/paw-wasm";
 import {
-  CLIPS_CATALOG,
   type ClipId,
   type Direction8,
   type SpeciesId,
@@ -23,13 +22,13 @@ export interface CatCanvasProps {
   primaryColor?: string | null;
   eyeColor?: string | null;
   clip: ClipId;
-  direction?: Direction8;
+  /** Defaults to `"desktop"` (`prefs_shared.rs`: `112.5°` for Cow Cat, `135°` DownLeft for Black & Orange). */
+  direction?: Direction8 | "desktop";
   speed?: number;
   paused?: boolean;
   /** When set in [0, 1], renders a deterministic single frame with zero RAF loop. */
   fixedPhase?: number;
   showBones?: boolean;
-  /** Renders only the die-cut cat head + pointed ears for circular avatar badges. */
   headOnly?: boolean;
   scale?: number;
   width?: number;
@@ -55,7 +54,7 @@ export function CatCanvas({
   primaryColor,
   eyeColor,
   clip,
-  direction = "down-right",
+  direction = "desktop",
   speed = 1,
   paused = false,
   fixedPhase,
@@ -69,15 +68,26 @@ export function CatCanvas({
   onPhaseTick,
 }: CatCanvasProps) {
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const slotRef = React.useRef<number | null>(null);
+  const seedRef = React.useRef<number>(0);
+  if (seedRef.current === 0) {
+    seedRef.current = Math.floor(Math.random() * 0x7fff_fffe) + 1;
+  }
   const tickRef = React.useRef(onPhaseTick);
   tickRef.current = onPhaseTick;
 
   const [ready, setReady] = React.useState<boolean>(() => Boolean(getLoadedPawWasm()));
 
-  const clipDuration = React.useMemo(
-    () => CLIPS_CATALOG.find((c) => c.id === clip)?.durationSec ?? 2.4,
-    [clip],
-  );
+  // Release persistent `LivePreviewSlot` strictly on component unmount so clip switches
+  // crossfade smoothly with 180ms C2 quintic bone blending (`blend_poses`).
+  React.useEffect(() => {
+    return () => {
+      if (slotRef.current !== null) {
+        getLoadedPawWasm()?.preview_slot_free(slotRef.current);
+        slotRef.current = null;
+      }
+    };
+  }, []);
 
   React.useEffect(() => {
     const canvas = canvasRef.current;
@@ -97,7 +107,17 @@ export function CatCanvas({
     const cIdx = clipToIdx(clip);
     const dIdx = dirToIdx(direction);
 
-    const renderPhase = (wasm: PawWasmExports, phase: number) => {
+    const blitPtr = (wasm: PawWasmExports, ptr: number) => {
+      const rw = wasm.clip_buf_width();
+      const rh = wasm.clip_buf_height();
+      if (canvas.width !== rw || canvas.height !== rh) {
+        canvas.width = rw;
+        canvas.height = rh;
+      }
+      blitWasmRgbaToCanvas(ctx, wasm.memory, ptr, rw, rh);
+    };
+
+    const renderStaticPhase = (wasm: PawWasmExports, phase: number) => {
       const ptr = wasm.clip_render(
         spIdx,
         pRgb,
@@ -112,17 +132,33 @@ export function CatCanvas({
         dpr,
         scale,
       );
-      const rw = wasm.clip_buf_width();
-      const rh = wasm.clip_buf_height();
-      if (canvas.width !== rw || canvas.height !== rh) {
-        canvas.width = rw;
-        canvas.height = rh;
+      blitPtr(wasm, ptr);
+    };
+
+    const renderLiveStep = (wasm: PawWasmExports, dtSec: number) => {
+      if (slotRef.current === null) {
+        slotRef.current = wasm.preview_slot_alloc(seedRef.current);
       }
-      blitWasmRgbaToCanvas(ctx, wasm.memory, ptr, rw, rh);
+      const ptr = wasm.preview_slot_render(
+        slotRef.current,
+        spIdx,
+        pRgb,
+        eRgb,
+        cIdx,
+        dIdx,
+        dtSec,
+        speed,
+        showBones ? 1 : 0,
+        width,
+        height,
+        dpr,
+        scale,
+      );
+      blitPtr(wasm, ptr);
+      return wasm.preview_last_phase();
     };
 
     let lastTs = performance.now();
-    let elapsed = 0;
     let loopRunning = false;
 
     const stopLoop = () => {
@@ -138,11 +174,7 @@ export function CatCanvas({
       if (cancelled || !activeWasm) return;
       const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
       lastTs = ts;
-      if (!paused) {
-        elapsed += dt * speed;
-      }
-      const phase = (((elapsed / clipDuration) % 1) + 1) % 1;
-      renderPhase(activeWasm, phase);
+      const phase = renderLiveStep(activeWasm, paused ? 0 : dt);
       tickRef.current?.(phase);
 
       if (!paused && inView && !document.hidden) {
@@ -158,12 +190,13 @@ export function CatCanvas({
 
       if (typeof fixedPhase === "number") {
         stopLoop();
-        renderPhase(wasm, ((fixedPhase % 1) + 1) % 1);
+        renderStaticPhase(wasm, ((fixedPhase % 1) + 1) % 1);
         return;
       }
 
-      // Always paint at least one crisp frame immediately so there is zero blank flash
-      renderPhase(wasm, (((elapsed / clipDuration) % 1) + 1) % 1);
+      // Paint immediately with dt=0 so there is zero blank flash while preserving slot state
+      const initialPhase = renderLiveStep(wasm, 0);
+      tickRef.current?.(initialPhase);
 
       if (!paused && inView && !document.hidden && !loopRunning) {
         lastTs = performance.now();
@@ -229,7 +262,6 @@ export function CatCanvas({
     scale,
     width,
     height,
-    clipDuration,
   ]);
 
   return (
@@ -237,7 +269,12 @@ export function CatCanvas({
       ref={canvasRef}
       width={width}
       height={height}
-      style={{ width, height }}
+      style={{
+        width: `${width}px`,
+        maxWidth: "100%",
+        height: "auto",
+        aspectRatio: `${width} / ${height}`,
+      }}
       role="img"
       aria-label={ariaLabel}
       className={`block transition-opacity duration-150 ${

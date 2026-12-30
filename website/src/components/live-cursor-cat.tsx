@@ -63,7 +63,7 @@ export function LiveCursorCat({
       speciesToIdx(speciesId),
       hexToRgbU32(primaryColor),
       hexToRgbU32(eyeColor),
-      0.92,
+      1.0,
       0,
     );
   }, [speciesId, primaryColor, eyeColor]);
@@ -93,6 +93,7 @@ export function LiveCursorCat({
       const w = window.innerWidth;
       const h = window.innerHeight;
       const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+      wasm.pg_set_stage_insets(56, 36, 24, 36);
       wasm.pg_resize(w, h, dpr, performance.now());
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
@@ -103,7 +104,6 @@ export function LiveCursorCat({
     const onPointerMove = (e: PointerEvent) => {
       const wasm = wasmRef.current;
       if (!wasm || e.pointerType !== "mouse") return;
-      wasm.pg_set_hover_shrink(isInteractiveTarget(e.target) ? 1 : 0);
       wasm.pg_pointer_move(e.clientX, e.clientY, performance.now());
     };
 
@@ -193,9 +193,10 @@ export function LiveCursorCat({
         speciesToIdx(speciesId),
         hexToRgbU32(primaryColor),
         hexToRgbU32(eyeColor),
-        0.92,
+        1.0,
         0,
       );
+      wasm.pg_set_stage_insets(56, 36, 24, 36);
       const w = window.innerWidth;
       const h = window.innerHeight;
       const dpr = Math.min(window.devicePixelRatio || 1, 1.75);

@@ -48,11 +48,12 @@ import {
 } from "@/lib/tailkitty-data";
 
 const HERO_CYCLE: { clip: ClipId; sound?: SoundItemId }[] = [
-  { clip: "stretch" },
+  { clip: "idle" },
   { clip: "meow", sound: "meow" },
-  { clip: "purr-and-turn", sound: "purr" },
   { clip: "left-paw", sound: "click" },
+  { clip: "purr-and-turn", sound: "purr" },
   { clip: "roll", sound: "scroll" },
+  { clip: "stretch" },
   { clip: "spin-and-fall", sound: "dizzy" },
   { clip: "sleep" },
 ];
@@ -260,7 +261,7 @@ export function LandingPage() {
     if (snd) playPageSound(snd);
   };
 
-  const heroClip = HERO_CYCLE[heroIdx]?.clip ?? "stretch";
+  const heroClip = HERO_CYCLE[heroIdx]?.clip ?? "idle";
 
   return (
     <div className="min-h-dvh bg-[#eaeaea] text-[#050505]">
@@ -492,11 +493,10 @@ export function LandingPage() {
                       primaryColor={primaryOverride}
                       eyeColor={eyeOverride}
                       clip={heroClip}
-                      direction="down-right"
                       paused={reducedMotion}
-                      scale={1.18}
-                      width={236}
-                      height={188}
+                      scale={1.08}
+                      width={224}
+                      height={184}
                       ariaLabel={
                         zh
                           ? `TailKitty 实时渲染的${currentSpecies.nameZh}`
@@ -665,13 +665,13 @@ export function LandingPage() {
               </div>
             </div>
 
-            {/* Right Column (`lg+`): Giant LIVE Real-WASM Cat + Warm Amber Yarn Ball Companion */}
+            {/* Right Column (`lg+`): Crisp Desktop-Faithful Real-WASM Cat + Warm Amber Yarn Ball Companion */}
             <div className="hidden flex-col items-center justify-center lg:flex">
-              <div className="relative flex w-full max-w-[540px] flex-col items-center justify-center py-2">
+              <div className="relative flex w-full max-w-[480px] flex-col items-center justify-center py-2">
                 {/* Signature warm amber oval mat (#e9b53a) */}
                 <div
                   aria-hidden="true"
-                  className="absolute bottom-[22%] h-[144px] w-[84%] max-w-[430px] rounded-[50%] bg-[#e9b53a]"
+                  className="absolute bottom-[23%] h-[126px] w-[82%] max-w-[372px] rounded-[50%] bg-[#e9b53a]"
                 />
 
                 <button
@@ -689,12 +689,10 @@ export function LandingPage() {
                     primaryColor={primaryOverride}
                     eyeColor={eyeOverride}
                     clip={heroClip}
-                    direction="down-right"
                     paused={reducedMotion}
-                    scale={1.82}
-                    width={400}
-                    height={328}
-                    className="h-auto max-w-full"
+                    scale={1.45}
+                    width={336}
+                    height={276}
                     ariaLabel={
                       zh
                         ? `TailKitty 实时渲染的${currentSpecies.nameZh}`
@@ -803,9 +801,8 @@ export function LandingPage() {
                           primaryColor={primaryOverride}
                           eyeColor={eyeOverride}
                           clip={m.clip}
-                          direction="down-right"
                           paused={reducedMotion}
-                          scale={0.72}
+                          scale={0.68}
                           width={142}
                           height={118}
                           ariaLabel={zh ? m.zh : m.en}
@@ -909,12 +906,10 @@ export function LandingPage() {
                           primaryColor={pOv}
                           eyeColor={eOv}
                           clip={selected ? "walk" : "idle"}
-                          direction="down-right"
                           paused={reducedMotion}
-                          scale={0.74}
+                          scale={0.68}
                           width={144}
                           height={122}
-                          className="h-auto max-w-full"
                           ariaLabel={zh ? sp.nameZh : sp.nameEn}
                         />
                         <span className="mt-1 text-[14px] font-bold text-[#050505]">
@@ -928,13 +923,13 @@ export function LandingPage() {
                   })}
                 </div>
 
-                {/* 5 Authentic Swatches for Current Cat (zero developer filename leaks, >= 44px touch targets) */}
+                {/* 5 Authentic Swatches for Current Cat (desktop circular style on mobile, zero orphan wrapping!) */}
                 <div className="mt-5 rounded-[20px] bg-[#eaeaea] p-4">
-                  <div className="mb-3 flex items-center justify-between gap-2 text-[13px]">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
                     <span className="font-bold text-[#050505]">
                       {zh
-                        ? `${currentSpecies.nameZh}专属毛色与瞳色`
-                        : `${currentSpecies.nameEn} coat & eye presets`}
+                        ? `${currentSpecies.nameZh}配色 · ${currentSwatch.nameZh}`
+                        : `${currentSpecies.nameEn} · ${currentSwatch.nameEn}`}
                     </span>
                     <span className="type-mono text-[12px] text-[#4c4c4a]">
                       {currentSwatch.primary} · {currentSwatch.eye}
@@ -943,24 +938,28 @@ export function LandingPage() {
                   <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
                     {currentSpecies.swatches.map((sw) => {
                       const active = sw.id === currentSwatch.id;
+                      const swLabel = zh ? sw.nameZh : sw.nameEn;
                       return (
                         <button
                           key={sw.id}
                           type="button"
+                          aria-pressed={active}
+                          aria-label={swLabel}
+                          title={swLabel}
                           onClick={() =>
                             setSwatchBySpecies((prev) => ({
                               ...prev,
                               [currentSpecies.id]: sw.id,
                             }))
                           }
-                          className={`flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-[14px] px-1 py-2 transition-colors cursor-pointer ${
+                          className={`flex min-h-[52px] flex-col items-center justify-center gap-1.5 rounded-[14px] px-1 py-2 transition-colors cursor-pointer sm:min-h-[68px] ${
                             active
                               ? "bg-[#f6f6f3] ring-2 ring-[#e9b53a]"
                               : "hover:bg-[#dcdcd9]"
                           }`}
                         >
                           <span
-                            className="relative flex h-9 w-9 items-center justify-center rounded-full border-2 border-[#f6f6f3] shadow-xs"
+                            className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-[#f6f6f3] shadow-xs"
                             style={{ backgroundColor: sw.primary }}
                           >
                             <span
@@ -973,8 +972,8 @@ export function LandingPage() {
                               </span>
                             )}
                           </span>
-                          <span className="text-center text-[11px] font-bold leading-tight text-[#050505]">
-                            {zh ? sw.nameZh : sw.nameEn}
+                          <span className="hidden text-center text-[11px] font-bold leading-tight whitespace-nowrap text-[#050505] sm:block">
+                            {swLabel}
                           </span>
                         </button>
                       );
@@ -1024,12 +1023,17 @@ export function LandingPage() {
                   </div>
                 </div>
 
-                {/* Master + 2 Group Switches & Sliders */}
-                <div className="space-y-2 rounded-[20px] bg-[#eaeaea] p-4">
-                  <div className="grid grid-cols-[118px_1fr_44px] items-center gap-3 text-[13px] sm:grid-cols-[140px_1fr_44px]">
-                    <span className="font-bold text-[#050505]">
-                      {zh ? "总音量" : "Master"}
-                    </span>
+                {/* Master + 2 Group Switches & Sliders (full-width 2-row sliders on mobile, 3-col inline on sm+) */}
+                <div className="space-y-3.5 rounded-[20px] bg-[#eaeaea] p-4 sm:space-y-2.5">
+                  <div className="space-y-2 text-[13px] sm:grid sm:grid-cols-[144px_1fr_44px] sm:items-center sm:gap-3 sm:space-y-0">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[#050505]">
+                        {zh ? "总音量" : "Master"}
+                      </span>
+                      <span className="type-mono text-[#4c4c4a] sm:hidden">
+                        {mixer.masterEnabled ? `${mixer.masterVolume}%` : "0%"}
+                      </span>
+                    </div>
                     <Slider
                       aria-label={zh ? "总音量" : "Master volume"}
                       min={0}
@@ -1041,23 +1045,30 @@ export function LandingPage() {
                         setMixer((p) => ({ ...p, masterVolume: v }))
                       }
                     />
-                    <span className="type-mono text-right text-[#4c4c4a]">
+                    <span className="type-mono hidden text-right text-[#4c4c4a] sm:block">
                       {mixer.masterEnabled ? `${mixer.masterVolume}%` : "0%"}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-[118px_1fr_44px] items-center gap-3 text-[13px] sm:grid-cols-[140px_1fr_44px]">
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        checked={mixer.actionGroupEnabled}
-                        disabled={!mixer.masterEnabled}
-                        onCheckedChange={(v) =>
-                          setMixer((p) => ({ ...p, actionGroupEnabled: v }))
-                        }
-                        aria-label={zh ? "操作音效开关" : "Action SFX toggle"}
-                      />
-                      <span className="font-bold text-[#050505]">
-                        {zh ? "操作音效" : "Actions"}
+                  <div className="space-y-2 text-[13px] sm:grid sm:grid-cols-[144px_1fr_44px] sm:items-center sm:gap-3 sm:space-y-0">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          checked={mixer.actionGroupEnabled}
+                          disabled={!mixer.masterEnabled}
+                          onCheckedChange={(v) =>
+                            setMixer((p) => ({ ...p, actionGroupEnabled: v }))
+                          }
+                          aria-label={zh ? "操作音效开关" : "Action SFX toggle"}
+                        />
+                        <span className="font-bold text-[#050505]">
+                          {zh ? "操作音效" : "Actions"}
+                        </span>
+                      </div>
+                      <span className="type-mono text-[#4c4c4a] sm:hidden">
+                        {mixer.masterEnabled && mixer.actionGroupEnabled
+                          ? `${mixer.actionGroupVolume}%`
+                          : "0%"}
                       </span>
                     </div>
                     <Slider
@@ -1071,25 +1082,32 @@ export function LandingPage() {
                         setMixer((p) => ({ ...p, actionGroupVolume: v }))
                       }
                     />
-                    <span className="type-mono text-right text-[#4c4c4a]">
+                    <span className="type-mono hidden text-right text-[#4c4c4a] sm:block">
                       {mixer.masterEnabled && mixer.actionGroupEnabled
                         ? `${mixer.actionGroupVolume}%`
                         : "0%"}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-[118px_1fr_44px] items-center gap-3 text-[13px] sm:grid-cols-[140px_1fr_44px]">
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        checked={mixer.speciesGroupEnabled}
-                        disabled={!mixer.masterEnabled}
-                        onCheckedChange={(v) =>
-                          setMixer((p) => ({ ...p, speciesGroupEnabled: v }))
-                        }
-                        aria-label={zh ? "猫咪声音开关" : "Cat voice toggle"}
-                      />
-                      <span className="truncate font-bold text-[#050505]">
-                        {zh ? `${currentSpecies.nameZh}声` : "Cat voice"}
+                  <div className="space-y-2 text-[13px] sm:grid sm:grid-cols-[144px_1fr_44px] sm:items-center sm:gap-3 sm:space-y-0">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          checked={mixer.speciesGroupEnabled}
+                          disabled={!mixer.masterEnabled}
+                          onCheckedChange={(v) =>
+                            setMixer((p) => ({ ...p, speciesGroupEnabled: v }))
+                          }
+                          aria-label={zh ? "猫咪声音开关" : "Cat voice toggle"}
+                        />
+                        <span className="truncate font-bold text-[#050505]">
+                          {zh ? `${currentSpecies.nameZh}声` : "Cat voice"}
+                        </span>
+                      </div>
+                      <span className="type-mono text-[#4c4c4a] sm:hidden">
+                        {mixer.masterEnabled && mixer.speciesGroupEnabled
+                          ? `${mixer.speciesGroupVolume}%`
+                          : "0%"}
                       </span>
                     </div>
                     <Slider
@@ -1105,7 +1123,7 @@ export function LandingPage() {
                         setMixer((p) => ({ ...p, speciesGroupVolume: v }))
                       }
                     />
-                    <span className="type-mono text-right text-[#4c4c4a]">
+                    <span className="type-mono hidden text-right text-[#4c4c4a] sm:block">
                       {mixer.masterEnabled && mixer.speciesGroupEnabled
                         ? `${mixer.speciesGroupVolume}%`
                         : "0%"}
@@ -1218,7 +1236,30 @@ export function LandingPage() {
                     {zh ? "Apple Silicon 120 Hz 实测" : "120 Hz Retina Measured"}
                   </span>
                 </div>
-                <div className="overflow-x-auto">
+                {/* Mobile (< sm): Clean stacked comparison cards (zero crushed 3-line vertical cells!) */}
+                <div className="space-y-2 sm:hidden">
+                  {BENCHMARK_ROWS.map((row) => (
+                    <div
+                      key={row.dimensionEn}
+                      className="rounded-[16px] bg-[#eaeaea] px-3.5 py-2.5 text-[13px]"
+                    >
+                      <div className="font-bold text-[#050505]">
+                        {zh ? row.dimensionZh : row.dimensionEn}
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px]">
+                        <span className="type-mono text-[#4c4c4a] line-through decoration-[#4c4c4a]/50">
+                          {zh ? row.v1ValueZh : row.v1ValueEn}
+                        </span>
+                        <span className="type-mono rounded-full bg-[#f6f6f3] px-2.5 py-0.5 font-bold text-[#050505]">
+                          {zh ? row.v2ValueZh : row.v2ValueEn}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Tablet & Desktop (sm+): Full 3-column benchmark table */}
+                <div className="hidden overflow-x-auto sm:block">
                   <table className="w-full border-collapse text-left text-[13px]">
                     <caption className="sr-only">
                       {zh
@@ -1298,9 +1339,8 @@ export function LandingPage() {
                   primaryColor={primaryOverride}
                   eyeColor={eyeOverride}
                   clip="purr-and-turn"
-                  direction="down-right"
                   paused={reducedMotion}
-                  scale={0.68}
+                  scale={0.66}
                   width={120}
                   height={108}
                   ariaLabel={zh ? "开心呼噜的猫咪" : "Happy purring cat"}
@@ -1308,9 +1348,15 @@ export function LandingPage() {
               </div>
               <div>
                 <h2 className="text-[26px] font-bold leading-[1.18] tracking-[-0.025em] text-[#050505] sm:text-[32px]">
-                  {zh
-                    ? "现在就在桌面上领养一只吧"
-                    : "Bring a cat to your cursor today"}
+                  {zh ? (
+                    <>
+                      现在就在桌面上
+                      <br className="sm:hidden" />
+                      领养一只吧
+                    </>
+                  ) : (
+                    "Bring a cat to your cursor today"
+                  )}
                 </h2>
                 <p className="mt-2 max-w-[46ch] text-[15px] leading-[1.5] text-[#4c4c4a] sm:text-[16px]">
                   {zh
@@ -1353,9 +1399,14 @@ export function LandingPage() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <span>
             TailKitty v2.0.0 ·{" "}
-            {zh
-              ? "纯 Rust 开源桌面鼠标宠物 · MIT 协议"
-              : "Pure Rust Desktop Companion · MIT License"}
+            {zh ? (
+              <>
+                纯 Rust 开源桌面鼠标宠物 ·{" "}
+                <span className="whitespace-nowrap">MIT 协议</span>
+              </>
+            ) : (
+              "Pure Rust Desktop Companion · MIT License"
+            )}
           </span>
           <div className="flex flex-wrap items-center gap-2 sm:gap-4">
             <Link
@@ -1398,7 +1449,7 @@ export function LandingPage() {
             installDialogRef.current?.close();
           }
         }}
-        className="m-auto w-[calc(100%-24px)] max-w-[620px] rounded-[28px] bg-[#f6f6f3] p-0 text-[#050505] shadow-[0_24px_60px_rgba(0,0,0,0.24)] backdrop:bg-black/35 backdrop:backdrop-blur-xs sm:w-[calc(100%-32px)]"
+        className="m-auto max-h-[88dvh] w-[calc(100%-24px)] max-w-[620px] overflow-y-auto rounded-[28px] bg-[#f6f6f3] p-0 text-[#050505] shadow-[0_24px_60px_rgba(0,0,0,0.24)] backdrop:bg-black/35 backdrop:backdrop-blur-xs sm:w-[calc(100%-32px)]"
       >
         <div className="p-5 sm:p-8">
           <div className="flex items-start justify-between gap-3">
@@ -1433,14 +1484,23 @@ export function LandingPage() {
             </button>
           </div>
 
-          {/* Platform selector pills */}
-          <div className="mt-4 flex flex-wrap gap-2">
+          {/* Platform selector pills (single balanced 3-col row on mobile, flex row on sm+) */}
+          <div className="mt-4 grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:gap-2">
             {(
               [
-                { id: "mac", label: "macOS Universal" },
-                { id: "win", label: "Windows x64" },
+                {
+                  id: "mac",
+                  shortLabel: "macOS",
+                  label: "macOS Universal",
+                },
+                {
+                  id: "win",
+                  shortLabel: "Windows",
+                  label: "Windows x64",
+                },
                 {
                   id: "src",
+                  shortLabel: zh ? "源码构建" : "Source",
                   label: zh ? "Rust 源码构建" : "Build from source",
                 },
               ] as const
@@ -1449,11 +1509,12 @@ export function LandingPage() {
                 key={t.id}
                 type="button"
                 onClick={() => setInstallTab(t.id)}
-                className={`pill-nav h-[44px] px-4 text-[14px] ${
+                className={`pill-nav h-[44px] px-2.5 text-[13px] sm:px-4 sm:text-[14px] ${
                   installTab === t.id ? "pill-amber" : "bg-[#eaeaea]"
                 }`}
               >
-                {t.label}
+                <span className="sm:hidden">{t.shortLabel}</span>
+                <span className="hidden sm:inline">{t.label}</span>
               </button>
             ))}
           </div>
@@ -1479,9 +1540,21 @@ export function LandingPage() {
                   >
                     <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>
-                      {zh
-                        ? "下载 macOS 通用包 (.dmg · 4.75 MB)"
-                        : "Download macOS Universal (.dmg · 4.75 MB)"}
+                      {zh ? (
+                        <>
+                          下载 macOS 通用包{" "}
+                          <span className="whitespace-nowrap">
+                            (.dmg · 4.75 MB)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          Download macOS Universal{" "}
+                          <span className="whitespace-nowrap">
+                            (.dmg · 4.75 MB)
+                          </span>
+                        </>
+                      )}
                     </span>
                   </a>
 
@@ -1531,21 +1604,19 @@ export function LandingPage() {
                   <li>
                     {zh ? (
                       <>
-                        开源社区构建采用本地签名，首次启动若提示无法验证开发者，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行{" "}
-                        <code className="type-mono rounded bg-[#f6f6f3] px-1.5 py-0.5 text-[12px] break-all text-[#050505]">
+                        开源社区构建采用本地签名，首次启动若提示无法验证开发者，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行：
+                        <code className="type-mono mt-1.5 block overflow-x-auto rounded-[10px] bg-[#f6f6f3] px-2.5 py-1.5 text-[12px] whitespace-nowrap text-[#050505]">
                           xattr -cr /Applications/TailKitty.app
                         </code>
-                        。
                       </>
                     ) : (
                       <>
                         If macOS Gatekeeper prompts on first launch, click
                         &ldquo;Open Anyway&rdquo; in Privacy &amp; Security or
-                        run{" "}
-                        <code className="type-mono rounded bg-[#f6f6f3] px-1.5 py-0.5 text-[12px] break-all text-[#050505]">
+                        run:
+                        <code className="type-mono mt-1.5 block overflow-x-auto rounded-[10px] bg-[#f6f6f3] px-2.5 py-1.5 text-[12px] whitespace-nowrap text-[#050505]">
                           xattr -cr /Applications/TailKitty.app
                         </code>
-                        .
                       </>
                     )}
                   </li>
@@ -1600,9 +1671,21 @@ export function LandingPage() {
                   >
                     <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>
-                      {zh
-                        ? "下载 Windows 10/11 包 (.zip · 822 KB)"
-                        : "Download Windows 10/11 (.zip · 822 KB)"}
+                      {zh ? (
+                        <>
+                          下载 Windows 10/11 包{" "}
+                          <span className="whitespace-nowrap">
+                            (.zip · 822 KB)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          Download Windows 10/11{" "}
+                          <span className="whitespace-nowrap">
+                            (.zip · 822 KB)
+                          </span>
+                        </>
+                      )}
                     </span>
                   </a>
 
