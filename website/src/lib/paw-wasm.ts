@@ -54,6 +54,7 @@ export interface PawWasmExports {
   clip_buf_len(): number;
 
   pg_init(width: number, height: number, dpr: number, nowMs: number): void;
+  pg_init_ambient(width: number, height: number, dpr: number, nowMs: number): void;
   pg_resize(width: number, height: number, dpr: number, nowMs: number): void;
   pg_set_appearance(
     speciesIdx: number,
@@ -106,8 +107,9 @@ export function loadPawWasm(): Promise<PawWasmExports> {
   if (wasmPromise) return wasmPromise;
 
   wasmPromise = (async () => {
-    const resp = await fetch("/wasm/paw_wasm.wasm?v=2.0.4");
+    const resp = await fetch("/wasm/paw_wasm.wasm?v=2.0.5");
     if (!resp.ok) {
+      wasmPromise = null;
       throw new Error(`Failed to fetch paw_wasm.wasm: HTTP ${resp.status}`);
     }
     let result: WebAssembly.WebAssemblyInstantiatedSource;
@@ -126,6 +128,11 @@ export function loadPawWasm(): Promise<PawWasmExports> {
   })();
 
   return wasmPromise;
+}
+
+// Eagerly kick off WASM compilation in the browser to eliminate first-paint thumbnail flashes
+if (typeof window !== "undefined") {
+  void loadPawWasm().catch(() => {});
 }
 
 export function hexToRgbU32(hex?: string | null): number {
@@ -253,6 +260,8 @@ export function eventCodeToSoundItem(code: number): SoundItemId {
   }
 }
 
+const imageDataCache = new WeakMap<CanvasRenderingContext2D, ImageData>();
+
 export function blitWasmRgbaToCanvas(
   ctx: CanvasRenderingContext2D,
   memory: WebAssembly.Memory,
@@ -262,9 +271,13 @@ export function blitWasmRgbaToCanvas(
 ): void {
   if (width <= 0 || height <= 0 || ptr <= 0) return;
   const byteLen = width * height * 4;
+  if (ptr + byteLen > memory.buffer.byteLength) return;
   const src = new Uint8ClampedArray(memory.buffer, ptr, byteLen);
-  const copy = new Uint8ClampedArray(byteLen);
-  copy.set(src);
-  const imgData = new ImageData(copy, width, height);
+  let imgData = imageDataCache.get(ctx);
+  if (!imgData || imgData.width !== width || imgData.height !== height) {
+    imgData = ctx.createImageData(width, height);
+    imageDataCache.set(ctx, imgData);
+  }
+  imgData.data.set(src);
   ctx.putImageData(imgData, 0, 0);
 }

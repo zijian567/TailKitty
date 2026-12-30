@@ -5,9 +5,11 @@ import {
   blitWasmRgbaToCanvas,
   clipToIdx,
   dirToIdx,
+  getLoadedPawWasm,
   hexToRgbU32,
   loadPawWasm,
   speciesToIdx,
+  type PawWasmExports,
 } from "@/lib/paw-wasm";
 import {
   CLIPS_CATALOG,
@@ -24,10 +26,10 @@ export interface CatCanvasProps {
   direction?: Direction8;
   speed?: number;
   paused?: boolean;
-  /** When set in [0, 1], renders a deterministic single frame with zero RAF loop (ideal for sprite strips & scrubber). */
+  /** When set in [0, 1], renders a deterministic single frame with zero RAF loop. */
   fixedPhase?: number;
   showBones?: boolean;
-  /** Renders only the die-cut cat head + pointed ears (`populate_character_sdf` `head_only = true`) for circular avatar badges. */
+  /** Renders only the die-cut cat head + pointed ears for circular avatar badges. */
   headOnly?: boolean;
   scale?: number;
   width?: number;
@@ -41,6 +43,12 @@ export interface CatCanvasProps {
  * Pixel-exact TailKitty procedural renderer backed by real Rust
  * `paw-core::clips::evaluate_clip_pose` + `paw-render::sticker::StickerRenderer` (`tiny-skia`)
  * compiled into `paw_wasm.wasm`.
+ *
+ * Performance & lifecycle guarantees:
+ * - Zero leaked event listeners (all DOM listeners & observers are registered and cleaned up
+ *   synchronously in `useEffect`, never inside `.then()`).
+ * - Automatic `IntersectionObserver` sleep: off-screen canvases consume 0% background CPU.
+ * - Instant synchronous Frame-0 paint whenever WASM is already cached.
  */
 export function CatCanvas({
   speciesId,
@@ -64,6 +72,8 @@ export function CatCanvas({
   const tickRef = React.useRef(onPhaseTick);
   tickRef.current = onPhaseTick;
 
+  const [ready, setReady] = React.useState<boolean>(() => Boolean(getLoadedPawWasm()));
+
   const clipDuration = React.useMemo(
     () => CLIPS_CATALOG.find((c) => c.id === clip)?.durationSec ?? 2.4,
     [clip],
@@ -77,91 +87,133 @@ export function CatCanvas({
 
     let cancelled = false;
     let rafId = 0;
+    let inView = true;
+    let activeWasm: PawWasmExports | null = getLoadedPawWasm();
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const pw = Math.round(width * dpr);
-    const ph = Math.round(height * dpr);
-    canvas.width = pw;
-    canvas.height = ph;
+    const spIdx = speciesToIdx(speciesId);
+    const pRgb = hexToRgbU32(primaryColor);
+    const eRgb = hexToRgbU32(eyeColor);
+    const cIdx = clipToIdx(clip);
+    const dIdx = dirToIdx(direction);
 
-    loadPawWasm()
-      .then((wasm) => {
-        if (cancelled) return;
+    const renderPhase = (wasm: PawWasmExports, phase: number) => {
+      const ptr = wasm.clip_render(
+        spIdx,
+        pRgb,
+        eRgb,
+        cIdx,
+        dIdx,
+        phase,
+        showBones ? 1 : 0,
+        headOnly ? 1 : 0,
+        width,
+        height,
+        dpr,
+        scale,
+      );
+      const rw = wasm.clip_buf_width();
+      const rh = wasm.clip_buf_height();
+      if (canvas.width !== rw || canvas.height !== rh) {
+        canvas.width = rw;
+        canvas.height = rh;
+      }
+      blitWasmRgbaToCanvas(ctx, wasm.memory, ptr, rw, rh);
+    };
 
-        const spIdx = speciesToIdx(speciesId);
-        const pRgb = hexToRgbU32(primaryColor);
-        const eRgb = hexToRgbU32(eyeColor);
-        const cIdx = clipToIdx(clip);
-        const dIdx = dirToIdx(direction);
+    let lastTs = performance.now();
+    let elapsed = 0;
+    let loopRunning = false;
 
-        const renderPhase = (phase: number) => {
-          const ptr = wasm.clip_render(
-            spIdx,
-            pRgb,
-            eRgb,
-            cIdx,
-            dIdx,
-            phase,
-            showBones ? 1 : 0,
-            headOnly ? 1 : 0,
-            width,
-            height,
-            dpr,
-            scale,
-          );
-          const rw = wasm.clip_buf_width();
-          const rh = wasm.clip_buf_height();
-          if (canvas.width !== rw || canvas.height !== rh) {
-            canvas.width = rw;
-            canvas.height = rh;
-          }
-          blitWasmRgbaToCanvas(ctx, wasm.memory, ptr, rw, rh);
-        };
+    const stopLoop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      loopRunning = false;
+    };
 
-        // Deterministic single-frame render (used for sprite strips & manual frame scrubber)
-        if (typeof fixedPhase === "number") {
-          renderPhase(((fixedPhase % 1) + 1) % 1);
-          return;
-        }
+    const drawFrame = (ts: number) => {
+      loopRunning = false;
+      if (cancelled || !activeWasm) return;
+      const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
+      lastTs = ts;
+      if (!paused) {
+        elapsed += dt * speed;
+      }
+      const phase = (((elapsed / clipDuration) % 1) + 1) % 1;
+      renderPhase(activeWasm, phase);
+      tickRef.current?.(phase);
 
-        let lastTs = performance.now();
-        let elapsed = 0;
-
-        const drawFrame = (ts: number) => {
-          if (cancelled) return;
-          const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
-          lastTs = ts;
-          if (!paused) {
-            elapsed += dt * speed;
-          }
-          const phase = (((elapsed / clipDuration) % 1) + 1) % 1;
-          renderPhase(phase);
-          tickRef.current?.(phase);
-
-          if (!paused && !document.hidden) {
-            rafId = requestAnimationFrame(drawFrame);
-          }
-        };
-
+      if (!paused && inView && !document.hidden) {
+        loopRunning = true;
         rafId = requestAnimationFrame(drawFrame);
+      }
+    };
 
-        const onVis = () => {
-          if (!document.hidden && !paused && !cancelled) {
-            lastTs = performance.now();
-            rafId = requestAnimationFrame(drawFrame);
-          }
-        };
-        document.addEventListener("visibilitychange", onVis);
+    const startOrSync = (wasm: PawWasmExports) => {
+      if (cancelled) return;
+      activeWasm = wasm;
+      setReady(true);
 
-        return () => {
-          document.removeEventListener("visibilitychange", onVis);
-        };
-      })
-      .catch(() => {});
+      if (typeof fixedPhase === "number") {
+        stopLoop();
+        renderPhase(wasm, ((fixedPhase % 1) + 1) % 1);
+        return;
+      }
+
+      // Always paint at least one crisp frame immediately so there is zero blank flash
+      renderPhase(wasm, (((elapsed / clipDuration) % 1) + 1) % 1);
+
+      if (!paused && inView && !document.hidden && !loopRunning) {
+        lastTs = performance.now();
+        loopRunning = true;
+        rafId = requestAnimationFrame(drawFrame);
+      }
+    };
+
+    const onVis = () => {
+      if (cancelled || !activeWasm || typeof fixedPhase === "number") return;
+      if (document.hidden || !inView || paused) {
+        stopLoop();
+      } else if (!loopRunning) {
+        lastTs = performance.now();
+        loopRunning = true;
+        rafId = requestAnimationFrame(drawFrame);
+      }
+    };
+
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined" && typeof fixedPhase !== "number") {
+      io = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          inView = entry.isIntersecting;
+          onVis();
+        },
+        { rootMargin: "120px" },
+      );
+      io.observe(canvas);
+    }
+
+    document.addEventListener("visibilitychange", onVis);
+
+    if (activeWasm) {
+      startOrSync(activeWasm);
+    } else {
+      loadPawWasm()
+        .then((wasm) => {
+          if (!cancelled) startOrSync(wasm);
+        })
+        .catch(() => {});
+    }
 
     return () => {
       cancelled = true;
-      cancelAnimationFrame(rafId);
+      stopLoop();
+      io?.disconnect();
+      document.removeEventListener("visibilitychange", onVis);
     };
   }, [
     speciesId,
@@ -188,7 +240,9 @@ export function CatCanvas({
       style={{ width, height }}
       role="img"
       aria-label={ariaLabel}
-      className={className ? `block ${className}` : "block"}
+      className={`block transition-opacity duration-150 ${
+        ready ? "opacity-100" : "opacity-0"
+      }${className ? ` ${className}` : ""}`}
     />
   );
 }

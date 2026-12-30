@@ -134,6 +134,7 @@ version = "2.0.0"
 dependencies = [
  "paw-core",
  "paw-render",
+ "tiny-skia",
 ]
 
 [[package]]

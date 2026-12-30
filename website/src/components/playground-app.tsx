@@ -10,11 +10,13 @@ import { audioSynth } from "@/lib/audio-synth";
 import {
   actionToIdx,
   blitWasmRgbaToCanvas,
+  getLoadedPawWasm,
   hexToRgbU32,
   idxToAction,
   loadPawWasm,
   speciesToIdx,
   type ActionTriggerId,
+  type PawWasmExports,
 } from "@/lib/paw-wasm";
 import {
   CLIPS_CATALOG,
@@ -25,10 +27,6 @@ import {
   type SpeciesId,
 } from "@/lib/tailkitty-data";
 
-/**
- * Exact 11 dock buttons matching `play.catcursor.space/#moves` AND
- * `paw_core::types::ActionTriggerId` 1-to-1 in order!
- */
 const DOCK_MOVES: {
   id: ActionTriggerId;
   previewClip: ClipId;
@@ -83,13 +81,13 @@ const DIRS_PAD: {
 ];
 
 const FINDER_TAGS = [
-  { name: "Red", zh: "红色", color: "#ff5147" },
-  { name: "Orange", zh: "橙色", color: "#ff9f0a" },
-  { name: "Yellow", zh: "黄色", color: "#ffd60a" },
-  { name: "Green", zh: "绿色", color: "#30d158" },
-  { name: "Blue", zh: "蓝色", color: "#0a84ff" },
-  { name: "Purple", zh: "紫色", color: "#bf5af2" },
-  { name: "Gray", zh: "灰色", color: "#8e8e93" },
+  { name: "Red", zh: "红色标签", color: "#ff5147" },
+  { name: "Orange", zh: "橙色标签", color: "#ff9f0a" },
+  { name: "Yellow", zh: "黄色标签", color: "#ffd60a" },
+  { name: "Green", zh: "绿色标签", color: "#30d158" },
+  { name: "Blue", zh: "蓝色标签", color: "#0a84ff" },
+  { name: "Purple", zh: "紫色标签", color: "#bf5af2" },
+  { name: "Gray", zh: "灰色标签", color: "#8e8e93" },
 ];
 
 function angleToDirection8(dx: number, dy: number): Direction8 {
@@ -123,7 +121,6 @@ export function PlaygroundApp() {
   const zh = locale === "zh";
 
   const [view, setView] = React.useState<"play" | "sheet">("play");
-  // Default to Orange Cat (`orange-cat`) on Playground, matching play.catcursor.space!
   const [speciesId, setSpeciesId] = React.useState<SpeciesId>("orange-cat");
   const [swatchBySpecies, setSwatchBySpecies] = React.useState<
     Record<SpeciesId, string>
@@ -136,7 +133,7 @@ export function PlaygroundApp() {
     React.useState<boolean>(false);
 
   const [soundOn, setSoundOn] = React.useState<boolean>(true);
-  const [volume, setVolume] = React.useState<number>(70); // Exact 70 default!
+  const [volume, setVolume] = React.useState<number>(70);
   const [showVolBar, setShowVolBar] = React.useState<boolean>(false);
   const volTimerRef = React.useRef<number | null>(null);
 
@@ -145,14 +142,13 @@ export function PlaygroundApp() {
     null,
   );
 
-  // Full-viewport WASM #cat canvas + #over cursor dot
+  // Full-viewport WASM #cat canvas + #over cursor dot (active ONLY in `view === "play"`)
   const catCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const cursorDotRef = React.useRef<HTMLDivElement | null>(null);
-  const wasmRef = React.useRef<Awaited<ReturnType<typeof loadPawWasm>> | null>(
-    null,
-  );
+  const wasmRef = React.useRef<PawWasmExports | null>(null);
+  const mainPlayRef = React.useRef<HTMLElement | null>(null);
 
-  // Mock macOS desktop file: meow.txt (positioned top-right!)
+  // Mock macOS desktop file: meow.txt
   const [filePos, setFilePos] = React.useState<{ x: number; y: number } | null>(
     null,
   );
@@ -168,19 +164,21 @@ export function PlaygroundApp() {
   const [textEditOpen, setTextEditOpen] = React.useState<boolean>(false);
 
   const fileDragState = React.useRef<{
-    pointerDown: boolean;
+    active: boolean;
+    pointerId: number;
     startedGrab: boolean;
-    startX: number;
-    startY: number;
-    offX: number;
-    offY: number;
+    startClientX: number;
+    startClientY: number;
+    originX: number;
+    originY: number;
   }>({
-    pointerDown: false,
+    active: false,
+    pointerId: -1,
     startedGrab: false,
-    startX: 0,
-    startY: 0,
-    offX: 0,
-    offY: 0,
+    startClientX: 0,
+    startClientY: 0,
+    originX: 0,
+    originY: 0,
   });
 
   // Sprite Sheet (#sheet) state — Walk & Left facing default matching reference
@@ -193,46 +191,64 @@ export function PlaygroundApp() {
   const sheetStageRef = React.useRef<HTMLDivElement | null>(null);
   const rotatingStageRef = React.useRef<boolean>(false);
 
-  // Sync URL hash (`#sheet` <-> `#view-play`)
+  // Sync URL hash (`#sheet` <-> `/playground`) including Browser Back / Forward (`popstate`)
   React.useEffect(() => {
     const syncHash = () => {
       setView(window.location.hash === "#sheet" ? "sheet" : "play");
     };
     syncHash();
     window.addEventListener("hashchange", syncHash);
-    return () => window.removeEventListener("hashchange", syncHash);
+    window.addEventListener("popstate", syncHash);
+    return () => {
+      window.removeEventListener("hashchange", syncHash);
+      window.removeEventListener("popstate", syncHash);
+    };
   }, []);
 
-  // Sync scrollbar-gutter removal when locked in full-screen #view-play
+  // Sync scrollbar-gutter & custom dot cursor ONLY when in interactive `#view-play`!
+  // On `#sheet`, restore normal system pointer and pause the overlay companion cat so it never blocks controls.
   React.useEffect(() => {
+    const isPlay = view === "play";
+    document.documentElement.classList.toggle("playground-play-lock", isPlay);
+
+    const fine = window.matchMedia("(any-pointer: fine)").matches;
     document.documentElement.classList.toggle(
-      "playground-play-lock",
-      view === "play",
+      "playground-live",
+      isPlay && fine,
     );
+
+    if (!isPlay && cursorDotRef.current) {
+      cursorDotRef.current.style.opacity = "0";
+    }
+
     return () => {
       document.documentElement.classList.remove("playground-play-lock");
+      document.documentElement.classList.remove("playground-live");
     };
   }, [view]);
 
-  // Position meow.txt top-right inside `<main>` (`y: 12` = `84px` viewport Y)
+  // Position meow.txt cleanly inside `<main>` on initial mount & clamp on resize
   React.useEffect(() => {
-    setFilePos({
-      x: Math.max(200, window.innerWidth - 136),
-      y: 12,
-    });
-  }, []);
-
-  // Apply `html.playground-live` cursor hiding on fine pointers (exact play.catcursor.space behavior)
-  React.useEffect(() => {
-    const fine = window.matchMedia("(any-pointer: fine)").matches;
-    if (!fine) return;
-    document.documentElement.classList.add("playground-live");
-    return () => {
-      document.documentElement.classList.remove("playground-live");
+    const clampPos = () => {
+      const w = window.innerWidth;
+      setFilePos((prev) => {
+        if (!prev) {
+          return {
+            x: Math.max(16, w - (w < 640 ? 108 : 136)),
+            y: 12,
+          };
+        }
+        return {
+          x: Math.min(Math.max(12, prev.x), Math.max(12, w - 104)),
+          y: Math.max(8, prev.y),
+        };
+      });
     };
+    clampPos();
+    window.addEventListener("resize", clampPos);
+    return () => window.removeEventListener("resize", clampPos);
   }, []);
 
-  // Volume slider auto-close timer (1.8s inactivity)
   const armVolumeAutoClose = React.useCallback((delayMs = 1850) => {
     if (volTimerRef.current) {
       window.clearTimeout(volTimerRef.current);
@@ -249,12 +265,13 @@ export function PlaygroundApp() {
   }, []);
 
   const switchView = (next: "play" | "sheet") => {
+    if (next === view) return;
     setView(next);
     setFinderMenu(null);
     setSwatchPopoverOpen(false);
     if (typeof window !== "undefined") {
-      const targetHash = next === "sheet" ? "#sheet" : "";
-      window.history.replaceState(null, "", `/playground${targetHash}`);
+      const targetUrl = next === "sheet" ? "/playground#sheet" : "/playground";
+      window.history.pushState(null, "", targetUrl);
     }
   };
 
@@ -263,13 +280,13 @@ export function PlaygroundApp() {
       SPECIES_CATALOG.find((s) => s.id === speciesId) ?? SPECIES_CATALOG[1],
     [speciesId],
   );
-  const currentSwatch = React.useMemo(() => {
-    const swId = swatchBySpecies[currentSpecies.id];
-    return (
-      currentSpecies.swatches.find((sw) => sw.id === swId) ??
-      currentSpecies.swatches[0]
-    );
-  }, [currentSpecies, swatchBySpecies]);
+  const currentSwatch = React.useMemo(
+    () =>
+      currentSpecies.swatches.find(
+        (sw) => sw.id === swatchBySpecies[currentSpecies.id],
+      ) ?? currentSpecies.swatches[0],
+    [currentSpecies, swatchBySpecies],
+  );
 
   const primaryOverride = currentSwatch.id.endsWith("-default")
     ? null
@@ -282,6 +299,12 @@ export function PlaygroundApp() {
   soundCfgRef.current = { soundOn, volume, speciesId };
   const viewRef = React.useRef(view);
   viewRef.current = view;
+  const appearanceRef = React.useRef({
+    speciesId,
+    primaryOverride,
+    eyeOverride,
+  });
+  appearanceRef.current = { speciesId, primaryOverride, eyeOverride };
 
   // Sync appearance into Rust WASM engine
   React.useEffect(() => {
@@ -296,7 +319,7 @@ export function PlaygroundApp() {
     );
   }, [speciesId, primaryOverride, eyeOverride]);
 
-  // Close Finder menu & swatch popover on outside click
+  // Close Finder menu & swatch popover on outside pointerdown
   React.useEffect(() => {
     if (!finderMenu && !swatchPopoverOpen) return;
     const onDown = () => {
@@ -308,6 +331,7 @@ export function PlaygroundApp() {
   }, [finderMenu, swatchPopoverOpen]);
 
   // Mount full-viewport `#cat` WASM engine + global pointer/wheel tracking
+  // ALL DOM listeners are registered & cleaned up synchronously in `useEffect` (zero leaks!)
   React.useEffect(() => {
     const canvas = catCanvasRef.current;
     if (!canvas) return;
@@ -326,236 +350,225 @@ export function PlaygroundApp() {
       );
     };
 
-    loadPawWasm()
-      .then((wasm) => {
-        if (cancelled) return;
-        wasmRef.current = wasm;
+    const updateCursorDot = (x: number, y: number, overYarn: boolean) => {
+      const dot = cursorDotRef.current;
+      if (!dot) return;
+      if (viewRef.current !== "play") {
+        dot.style.opacity = "0";
+        return;
+      }
+      dot.style.opacity = "1";
+      dot.style.transform = `translate3d(${x - (overYarn ? 8 : 6)}px, ${y - (overYarn ? 8 : 6)}px, 0)`;
+      dot.style.width = overYarn ? "16px" : "12px";
+      dot.style.height = overYarn ? "16px" : "12px";
+      dot.style.backgroundColor = overYarn
+        ? "#e9b53a"
+        : "rgba(76, 76, 74, 0.85)";
+    };
 
-        // Configure species & swatch FIRST, then initialize welcome Load state
-        wasm.pg_set_appearance(
-          speciesToIdx(soundCfgRef.current.speciesId),
-          hexToRgbU32(primaryOverride),
-          hexToRgbU32(eyeOverride),
-          1.0,
-          0,
+    const syncViewport = () => {
+      const wasm = wasmRef.current;
+      if (!wasm) return;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      wasm.pg_resize(w, h, dpr, performance.now());
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      canvas.width = wasm.pg_pixel_width();
+      canvas.height = wasm.pg_pixel_height();
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (viewRef.current !== "play") return;
+      const wasm = wasmRef.current;
+      if (!wasm) return;
+      const overUi = isInteractiveUiTarget(e.target);
+      const overYarn =
+        !overUi && wasm.pg_hit_test_yarn(e.clientX, e.clientY) === 1;
+
+      if (e.pointerType === "mouse") {
+        updateCursorDot(e.clientX, e.clientY, overYarn);
+      }
+
+      if (fileDragState.current.active) {
+        return;
+      }
+
+      wasm.pg_set_hover_shrink(overUi ? 1 : 0);
+      wasm.pg_pointer_move(e.clientX, e.clientY, performance.now());
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (viewRef.current !== "play") return;
+      const wasm = wasmRef.current;
+      if (!wasm) return;
+
+      if (isInteractiveUiTarget(e.target)) {
+        if (e.pointerType === "mouse") {
+          updateCursorDot(e.clientX, e.clientY, false);
+        }
+        return;
+      }
+
+      e.preventDefault();
+      if (e.pointerType === "mouse") {
+        updateCursorDot(
+          e.clientX,
+          e.clientY,
+          wasm.pg_hit_test_yarn(e.clientX, e.clientY) === 1,
         );
+      }
+      setFileSelected(false);
+      setRenamingFile(false);
+      setFinderMenu(null);
+      setSwatchPopoverOpen(false);
 
-        const initW = window.innerWidth;
-        const initH = window.innerHeight;
-        const initDpr = Math.min(window.devicePixelRatio || 1, 2);
-        const initNow = performance.now();
-        wasm.pg_init(initW, initH, initDpr, initNow);
-        canvas.style.width = `${initW}px`;
-        canvas.style.height = `${initH}px`;
-        canvas.width = wasm.pg_pixel_width();
-        canvas.height = wasm.pg_pixel_height();
+      wasm.pg_pointer_down(e.button, e.clientX, e.clientY, performance.now());
+    };
 
-        const syncViewport = () => {
-          const w = window.innerWidth;
-          const h = window.innerHeight;
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          wasm.pg_resize(w, h, dpr, performance.now());
-          canvas.style.width = `${w}px`;
-          canvas.style.height = `${h}px`;
-          canvas.width = wasm.pg_pixel_width();
-          canvas.height = wasm.pg_pixel_height();
-        };
+    const finishPointerGesture = () => {
+      wasmRef.current?.pg_pointer_up(performance.now());
+    };
 
-        const onResize = () => syncViewport();
+    const onWheel = (e: WheelEvent) => {
+      if (viewRef.current !== "play") return;
+      if (isInteractiveUiTarget(e.target)) return;
+      wasmRef.current?.pg_scroll(e.deltaY, performance.now());
+    };
 
-        const updateCursorDot = (x: number, y: number, overYarn: boolean) => {
-          const dot = cursorDotRef.current;
-          if (!dot) return;
-          dot.style.opacity = "1";
-          dot.style.transform = `translate3d(${x - (overYarn ? 8 : 6)}px, ${y - (overYarn ? 8 : 6)}px, 0)`;
-          dot.style.width = overYarn ? "16px" : "12px";
-          dot.style.height = overYarn ? "16px" : "12px";
-          dot.style.backgroundColor = overYarn
-            ? "#e9b53a"
-            : "rgba(76, 76, 74, 0.85)";
-        };
+    const onContextMenu = (e: MouseEvent) => {
+      if (viewRef.current === "play" && !isInteractiveUiTarget(e.target)) {
+        e.preventDefault();
+      }
+    };
 
-        const onPointerMove = (e: PointerEvent) => {
-          const overUi = isInteractiveUiTarget(e.target);
-          const overYarn =
-            !overUi &&
-            viewRef.current === "play" &&
-            wasm.pg_hit_test_yarn(e.clientX, e.clientY) === 1;
+    let lastNow = performance.now();
+    let lastActionIdx = -1;
 
-          // Move crisp cursor dot immediately with amber snap ring when hovering yarn!
-          if (e.pointerType === "mouse") {
-            updateCursorDot(e.clientX, e.clientY, overYarn);
-          }
+    const renderFrame = (wasm: PawWasmExports, now: number, dt: number) => {
+      const ptr = wasm.pg_step_and_render(dt, now, 1);
+      const pw = wasm.pg_pixel_width();
+      const ph = wasm.pg_pixel_height();
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
+      blitWasmRgbaToCanvas(ctx, wasm.memory, ptr, pw, ph);
 
-          // Handle meow.txt dragging -> cat chases & grabs file (`DesktopFile`)!
-          const fd = fileDragState.current;
-          if (fd.pointerDown) {
-            const HEADER_H = 72;
-            const nx = Math.min(
-              window.innerWidth - 96,
-              Math.max(12, e.clientX - fd.offX),
-            );
-            const ny = Math.min(
-              window.innerHeight - HEADER_H - 110,
-              Math.max(8, e.clientY - HEADER_H - fd.offY),
-            );
-            const moved = Math.hypot(e.clientX - fd.startX, e.clientY - fd.startY);
-            if (moved >= 4) {
-              setFilePos({ x: nx, y: ny });
-              const grabX = nx + 46;
-              const grabY = ny + HEADER_H + 44;
-              if (!fd.startedGrab) {
-                fd.startedGrab = true;
-                setFileDragging(true);
-                wasm.pg_file_drag_start(grabX, grabY, performance.now());
-              } else {
-                wasm.pg_file_drag_move(grabX, grabY, performance.now());
-              }
-            }
-            return;
-          }
+      const actIdx = wasm.pg_live_action_id(now);
+      if (actIdx !== lastActionIdx) {
+        lastActionIdx = actIdx;
+        setLiveAction(idxToAction(actIdx));
+      }
 
-          wasm.pg_set_hover_shrink(overUi ? 1 : 0);
-          wasm.pg_pointer_move(e.clientX, e.clientY, performance.now());
-        };
+      let evCode = wasm.pg_pop_sound_event();
+      while (evCode >= 0) {
+        const cfg = soundCfgRef.current;
+        if (cfg.soundOn && cfg.volume > 0) {
+          audioSynth.playEventCode(
+            evCode,
+            cfg.volume / 100,
+            cfg.speciesId,
+            false,
+          );
+        }
+        evCode = wasm.pg_pop_sound_event();
+      }
+    };
 
-        const onPointerDown = (e: PointerEvent) => {
-          if (isInteractiveUiTarget(e.target)) {
-            if (e.pointerType === "mouse") {
-              updateCursorDot(e.clientX, e.clientY, false);
-            }
-            return;
-          }
-          if (viewRef.current === "play") {
-            // Prevent browser native drag/selection/gesture cancellation during stage & yarn drags
-            e.preventDefault();
-          }
-          if (e.pointerType === "mouse") {
-            updateCursorDot(
-              e.clientX,
-              e.clientY,
-              viewRef.current === "play" &&
-                wasm.pg_hit_test_yarn(e.clientX, e.clientY) === 1,
-            );
-          }
-          setFileSelected(false);
-          setRenamingFile(false);
-          setFinderMenu(null);
-          setSwatchPopoverOpen(false);
+    const tick = () => {
+      if (cancelled) return;
+      const wasm = wasmRef.current;
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
 
-          if (viewRef.current === "play") {
-            wasm.pg_pointer_down(e.button, e.clientX, e.clientY, performance.now());
-          } else {
-            wasm.pg_pointer_move(e.clientX, e.clientY, performance.now());
-          }
-        };
+      // Skip full-screen Retina simulation & pixel blit when inspecting `#sheet`!
+      if (wasm && viewRef.current === "play" && !document.hidden) {
+        renderFrame(wasm, now, dt);
+      }
 
-        const finishPointerGesture = () => {
-          const fd = fileDragState.current;
-          if (fd.pointerDown) {
-            fd.pointerDown = false;
-            if (fd.startedGrab) {
-              fd.startedGrab = false;
-              setFileDragging(false);
-              wasm.pg_file_drag_end();
-            }
-          }
-          wasm.pg_pointer_up(performance.now());
-        };
-
-        const onWheel = (e: WheelEvent) => {
-          if (viewRef.current !== "play") return;
-          if (isInteractiveUiTarget(e.target)) return;
-          wasm.pg_scroll(e.deltaY, performance.now());
-        };
-
-        const onContextMenu = (e: MouseEvent) => {
-          if (viewRef.current === "play" && !isInteractiveUiTarget(e.target)) {
-            e.preventDefault();
-          }
-        };
-
-        window.addEventListener("resize", onResize);
-        window.addEventListener("pointermove", onPointerMove, { passive: true });
-        window.addEventListener("pointerdown", onPointerDown);
-        window.addEventListener("pointerup", finishPointerGesture);
-        window.addEventListener("pointercancel", finishPointerGesture);
-        window.addEventListener("blur", finishPointerGesture);
-        window.addEventListener("wheel", onWheel, { passive: true });
-        window.addEventListener("contextmenu", onContextMenu);
-
-        let lastNow = performance.now();
-        let lastActionIdx = -1;
-
-        const renderFrame = (now: number, dt: number) => {
-          const drawYarn = viewRef.current === "play" ? 1 : 0;
-          const ptr = wasm.pg_step_and_render(dt, now, drawYarn);
-          const pw = wasm.pg_pixel_width();
-          const ph = wasm.pg_pixel_height();
-          if (canvas.width !== pw || canvas.height !== ph) {
-            canvas.width = pw;
-            canvas.height = ph;
-          }
-          blitWasmRgbaToCanvas(ctx, wasm.memory, ptr, pw, ph);
-
-          // Live dock highlight synchronization!
-          const actIdx = wasm.pg_live_action_id(now);
-          if (actIdx !== lastActionIdx) {
-            lastActionIdx = actIdx;
-            setLiveAction(idxToAction(actIdx));
-          }
-
-          // Drain real Rust DSP sound events
-          let evCode = wasm.pg_pop_sound_event();
-          while (evCode >= 0) {
-            const cfg = soundCfgRef.current;
-            if (cfg.soundOn && cfg.volume > 0) {
-              audioSynth.playEventCode(
-                evCode,
-                cfg.volume / 100,
-                cfg.speciesId,
-                false,
-              );
-            }
-            evCode = wasm.pg_pop_sound_event();
-          }
-        };
-
-        // Paint Frame 0 synchronously using monotonic `performance.now()` (never raw rAF `ts`!)
-        renderFrame(lastNow, 0.016);
-
-        const tick = () => {
-          if (cancelled) return;
-          const now = performance.now();
-          const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
-          lastNow = now;
-          renderFrame(now, dt);
-
-          if (!document.hidden) {
-            rafId = requestAnimationFrame(tick);
-          }
-        };
-
+      if (!document.hidden) {
         rafId = requestAnimationFrame(tick);
+      }
+    };
 
-        return () => {
-          window.removeEventListener("resize", onResize);
-          window.removeEventListener("pointermove", onPointerMove);
-          window.removeEventListener("pointerdown", onPointerDown);
-          window.removeEventListener("pointerup", finishPointerGesture);
-          window.removeEventListener("pointercancel", finishPointerGesture);
-          window.removeEventListener("blur", finishPointerGesture);
-          window.removeEventListener("wheel", onWheel);
-          window.removeEventListener("contextmenu", onContextMenu);
-        };
-      })
-      .catch(() => {});
+    const onVis = () => {
+      if (cancelled) return;
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId && wasmRef.current) {
+        lastNow = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    window.addEventListener("resize", syncViewport);
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerup", finishPointerGesture);
+    window.addEventListener("pointercancel", finishPointerGesture);
+    window.addEventListener("blur", finishPointerGesture);
+    window.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("contextmenu", onContextMenu);
+    document.addEventListener("visibilitychange", onVis);
+
+    const bootWasm = (wasm: PawWasmExports) => {
+      if (cancelled) return;
+      wasmRef.current = wasm;
+      const app = appearanceRef.current;
+      wasm.pg_set_appearance(
+        speciesToIdx(app.speciesId),
+        hexToRgbU32(app.primaryOverride),
+        hexToRgbU32(app.eyeOverride),
+        1.0,
+        0,
+      );
+
+      const initW = window.innerWidth;
+      const initH = window.innerHeight;
+      const initDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const initNow = performance.now();
+      wasm.pg_init(initW, initH, initDpr, initNow);
+      canvas.style.width = `${initW}px`;
+      canvas.style.height = `${initH}px`;
+      canvas.width = wasm.pg_pixel_width();
+      canvas.height = wasm.pg_pixel_height();
+
+      lastNow = initNow;
+      if (viewRef.current === "play") {
+        renderFrame(wasm, initNow, 0.016);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const cached = getLoadedPawWasm();
+    if (cached) {
+      bootWasm(cached);
+    } else {
+      loadPawWasm()
+        .then(bootWasm)
+        .catch(() => {});
+    }
 
     return () => {
       cancelled = true;
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", syncViewport);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", finishPointerGesture);
+      window.removeEventListener("pointercancel", finishPointerGesture);
+      window.removeEventListener("blur", finishPointerGesture);
+      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("contextmenu", onContextMenu);
+      document.removeEventListener("visibilitychange", onVis);
     };
-  }, []); // runs continuously across both #view-play and #sheet!
+  }, []);
 
   const handleDockClick = (
     action: ActionTriggerId,
@@ -578,13 +591,94 @@ export function PlaygroundApp() {
     }
   };
 
+  // Element-level PointerCapture drag for `meow.txt` — works reliably on mouse, touch & automation!
+  const handleFilePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (e.target instanceof HTMLInputElement) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setFileSelected(true);
+    setFinderMenu(null);
+    setSwatchPopoverOpen(false);
+
+    const cur = filePos ?? { x: Math.max(16, window.innerWidth - 136), y: 12 };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events without active pointerId
+    }
+    fileDragState.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startedGrab: false,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originX: cur.x,
+      originY: cur.y,
+    };
+  };
+
+  const handleFilePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const fd = fileDragState.current;
+    if (!fd.active) return;
+    e.preventDefault();
+
+    if (cursorDotRef.current && e.pointerType === "mouse") {
+      cursorDotRef.current.style.opacity = "1";
+      cursorDotRef.current.style.transform = `translate3d(${e.clientX - 6}px, ${e.clientY - 6}px, 0)`;
+    }
+
+    const dx = e.clientX - fd.startClientX;
+    const dy = e.clientY - fd.startClientY;
+    if (!fd.startedGrab && Math.hypot(dx, dy) < 3) {
+      return;
+    }
+
+    const mainTop =
+      mainPlayRef.current?.getBoundingClientRect().top ?? 72;
+    const maxX = Math.max(12, window.innerWidth - 96);
+    const maxY = Math.max(8, window.innerHeight - mainTop - 136);
+    const nx = Math.min(maxX, Math.max(12, fd.originX + dx));
+    const ny = Math.min(maxY, Math.max(8, fd.originY + dy));
+
+    setFilePos({ x: nx, y: ny });
+
+    const grabX = nx + 46;
+    const grabY = ny + mainTop + 44;
+    if (!fd.startedGrab) {
+      fd.startedGrab = true;
+      setFileDragging(true);
+      wasmRef.current?.pg_file_drag_start(grabX, grabY, performance.now());
+    } else {
+      wasmRef.current?.pg_file_drag_move(grabX, grabY, performance.now());
+    }
+  };
+
+  const endFilePointerDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const fd = fileDragState.current;
+    if (!fd.active) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(fd.pointerId)) {
+        e.currentTarget.releasePointerCapture(fd.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    fd.active = false;
+    if (fd.startedGrab) {
+      fd.startedGrab = false;
+      setFileDragging(false);
+      wasmRef.current?.pg_file_drag_end();
+    }
+  };
+
   // #sheet stage drag-to-rotate direction handler
   const updateSheetDirFromPointer = (clientX: number, clientY: number) => {
     const el = sheetStageRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
-    const cy = rect.top + rect.height * 0.62;
+    const cy = rect.top + rect.height * 0.65;
     const dx = clientX - cx;
     const dy = clientY - cy;
     if (Math.hypot(dx, dy) > 8) {
@@ -599,133 +693,287 @@ export function PlaygroundApp() {
       ? (sheetFrame % sheetMeta.frames) / sheetMeta.frames
       : 0;
 
+  const handleStagePhaseTick = React.useCallback(
+    (p: number) => {
+      const nextF = Math.min(
+        sheetMeta.frames - 1,
+        Math.max(0, Math.floor(p * sheetMeta.frames)),
+      );
+      setSheetFrame((prev) => (prev === nextF ? prev : nextF));
+    },
+    [sheetMeta.frames],
+  );
+
+  const handleSelectStripFrame = React.useCallback(
+    (clipId: ClipId, frameIndex: number) => {
+      setSheetClip(clipId);
+      setSheetPlaying(false);
+      setSheetFrame(frameIndex);
+    },
+    [],
+  );
+
+  const handleSelectStripTitle = React.useCallback((clipId: ClipId) => {
+    setSheetClip(clipId);
+    setSheetFrame(0);
+    setSheetPlaying(true);
+  }, []);
+
   return (
     <div
       className={`relative bg-[#eaeaea] text-[#050505] select-none ${
         view === "play"
-          ? "h-dvh w-full touch-none overflow-hidden"
+          ? "flex h-dvh w-full touch-none flex-col overflow-hidden"
           : "min-h-dvh w-full overflow-x-clip"
       }`}
     >
-      {/* Fixed Full-Viewport Real Rust WASM Pet + Yarn Canvas (#cat, z-20, pointer-events: none) */}
+      {/* Fixed Full-Viewport Real Rust WASM Pet + Yarn Canvas — active ONLY on `play` view! */}
       <canvas
         ref={catCanvasRef}
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-20 block"
+        className={`pointer-events-none fixed inset-0 z-20 ${
+          view === "play" ? "block" : "hidden"
+        }`}
       />
 
-      {/* Fixed Full-Viewport Cursor Dot (#over equivalent, z-50, pointer-events: none) */}
+      {/* Fixed Full-Viewport Cursor Dot — active ONLY on `play` view! */}
       <div
         ref={cursorDotRef}
         aria-hidden="true"
         style={{ opacity: 0 }}
-        className="pointer-events-none fixed top-0 left-0 z-50 hidden h-3 w-3 rounded-full bg-[#4c4c4a]/85 ring-2 ring-white/90 transition-opacity duration-100 md:block"
+        className={`pointer-events-none fixed top-0 left-0 z-50 h-3 w-3 rounded-full bg-[#4c4c4a]/85 ring-2 ring-white/90 transition-opacity duration-100 ${
+          view === "play" ? "hidden md:block" : "hidden"
+        }`}
       />
 
       {/* =================================================================== */}
-      {/* TOP BAR (`header`, 72px height, full-width padding 0 28px)          */}
+      {/* RESPONSIVE TOP BAR (`header`, single row on lg+, clean 2-row < lg)  */}
       {/* =================================================================== */}
       <header
         data-ui-chrome="true"
-        className="relative z-30 flex h-[72px] w-full items-center justify-between px-4 sm:px-7"
+        className="relative z-30 w-full shrink-0 px-3 pt-2.5 pb-1.5 sm:px-6 lg:py-0"
       >
-        <h1 className="m-0 text-[20px] font-bold">
-          <Link href="/" className="inline-flex items-center">
-            <TailKittyBrandMark />
-          </Link>
-        </h1>
+        <div className="flex min-h-[52px] w-full items-center justify-between gap-2 lg:h-[72px]">
+          <h1 className="m-0 shrink-0 text-[20px] font-bold">
+            <Link href="/" className="inline-flex min-h-[44px] items-center">
+              <span className="sm:hidden">
+                <TailKittyBrandMark compact />
+              </span>
+              <span className="hidden sm:inline-flex">
+                <TailKittyBrandMark />
+              </span>
+            </Link>
+          </h1>
 
-        <nav
-          aria-label={zh ? "沙盒顶部控制栏" : "Playground controls"}
-          className="ml-auto flex items-center gap-1.5 sm:gap-2"
-        >
-          <Link
-            href="/?download=mac"
-            className="inline-flex h-[44px] items-center justify-center rounded-[22px] bg-[#e9b53a] px-4 text-[15px] font-bold text-[#050505] transition-colors hover:bg-[#dfa92c]"
+          <nav
+            aria-label={zh ? "沙盒顶部控制栏" : "Playground controls"}
+            className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2"
           >
-            {zh ? "获取应用" : "Get app"}
-          </Link>
+            <Link
+              href="/?download=mac"
+              className="inline-flex h-[40px] shrink-0 items-center justify-center rounded-full bg-[#e9b53a] px-3 text-[13px] font-bold whitespace-nowrap text-[#050505] transition-colors hover:bg-[#dfa92c] sm:h-[44px] sm:px-4 sm:text-[15px]"
+            >
+              {zh ? "获取应用" : "Get app"}
+            </Link>
 
-          <button
-            type="button"
-            aria-current={view === "sheet" ? "page" : undefined}
-            onClick={() => switchView(view === "sheet" ? "play" : "sheet")}
-            className={`inline-flex h-[44px] items-center justify-center rounded-[22px] px-4 text-[15px] transition-colors ${
-              view === "sheet"
-                ? "bg-[#f6f6f3] font-bold text-[#050505]"
-                : "bg-transparent font-medium text-[#4c4c4a] hover:bg-[#dcdcd9] hover:text-[#050505]"
-            }`}
-          >
-            {zh ? "骨骼帧表" : "Sprite sheet"}
-          </button>
+            <button
+              type="button"
+              aria-current={view === "sheet" ? "page" : undefined}
+              onClick={() => switchView(view === "sheet" ? "play" : "sheet")}
+              className={`inline-flex h-[40px] shrink-0 items-center justify-center rounded-full px-3 text-[13px] whitespace-nowrap transition-colors sm:h-[44px] sm:px-4 sm:text-[15px] ${
+                view === "sheet"
+                  ? "bg-[#f6f6f3] font-bold text-[#050505]"
+                  : "bg-transparent font-medium text-[#4c4c4a] hover:bg-[#dcdcd9] hover:text-[#050505]"
+              }`}
+            >
+              {zh ? "骨骼帧表" : "Sprite sheet"}
+            </button>
 
-          <button
-            type="button"
-            onClick={toggleLocale}
-            aria-label={zh ? "Switch to English" : "切换为中文"}
-            className="inline-flex h-[44px] items-center justify-center rounded-[22px] bg-transparent px-3 text-[14px] font-bold text-[#4c4c4a] transition-colors hover:bg-[#dcdcd9] hover:text-[#050505]"
-          >
-            {zh ? "EN" : "中"}
-          </button>
+            <button
+              type="button"
+              onClick={toggleLocale}
+              aria-label={zh ? "Switch to English" : "切换为中文"}
+              className="inline-flex h-[44px] min-w-[40px] shrink-0 items-center justify-center rounded-full bg-transparent px-2.5 text-[14px] font-bold text-[#4c4c4a] transition-colors hover:bg-[#dcdcd9] hover:text-[#050505]"
+            >
+              {zh ? "EN" : "中文"}
+            </button>
 
-          {/* GitHub Repository Link (44x44 circle matching play.catcursor.space social button) */}
-          <a
-            href={GITHUB_REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="GitHub (zijian567/TailKitty)"
-            title="GitHub · zijian567/TailKitty"
-            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-full text-[#050505] transition-colors hover:bg-[#dcdcd9]"
-          >
-            <GitHubLogo className="h-5 w-5" />
-          </a>
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="GitHub (zijian567/TailKitty)"
+              title="GitHub · zijian567/TailKitty"
+              className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-full text-[#050505] transition-colors hover:bg-[#dcdcd9]"
+            >
+              <GitHubLogo className="h-5 w-5" />
+            </a>
 
-          {/* Sound Toggle (44x44 circle, speaker SVG) */}
-          <button
-            type="button"
-            id="sound"
-            aria-pressed={soundOn}
-            aria-label="Sound"
-            onClick={() => setSoundOn((s) => !s)}
-            className="ml-1 inline-flex h-[44px] w-[44px] items-center justify-center rounded-full text-[#050505] transition-colors hover:bg-[#dcdcd9]"
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M11 5L6 9H2V15H6L11 19V5Z"
-                fill="currentColor"
-              />
-              {soundOn && volume > 0 ? (
-                <>
+            <button
+              type="button"
+              id="sound"
+              aria-pressed={soundOn}
+              aria-label={
+                soundOn
+                  ? zh
+                    ? "静音音效"
+                    : "Mute sound"
+                  : zh
+                    ? "开启音效"
+                    : "Unmute sound"
+              }
+              onClick={() => setSoundOn((s) => !s)}
+              className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-full text-[#050505] transition-colors hover:bg-[#dcdcd9]"
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M11 5L6 9H2V15H6L11 19V5Z" fill="currentColor" />
+                {soundOn && volume > 0 ? (
+                  <>
+                    <path
+                      d="M15.54 8.46C16.47 9.4 17 10.67 17 12C17 13.33 16.47 14.6 15.54 15.54"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M18.66 5.34C20.45 7.13 21.45 9.52 21.45 12C21.45 14.48 20.45 16.87 18.66 18.66"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                    />
+                  </>
+                ) : (
                   <path
-                    d="M15.54 8.46C16.47 9.4 17 10.67 17 12C17 13.33 16.47 14.6 15.54 15.54"
+                    d="M22 9L16 15M16 9L22 15"
                     stroke="currentColor"
                     strokeWidth="2.1"
                     strokeLinecap="round"
                   />
-                  <path
-                    d="M18.66 5.34C20.45 7.13 21.45 9.52 21.45 12C21.45 14.48 20.45 16.87 18.66 18.66"
-                    stroke="currentColor"
-                    strokeWidth="2.1"
-                    strokeLinecap="round"
-                  />
-                </>
-              ) : (
-                <path
-                  d="M22 9L16 15M16 9L22 15"
-                  stroke="currentColor"
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                />
-              )}
-            </svg>
-          </button>
+                )}
+              </svg>
+            </button>
 
-          {/* #cats Circular Animal Pickers (44x44px, active 2.5px #e9b53a ring) */}
+            {/* Desktop (`lg+`) inline `#cats` + Swatch Popover */}
+            <div
+              id="cats"
+              role="group"
+              aria-label={zh ? "选择猫咪角色" : "Choose cat"}
+              className="ml-1 hidden items-center gap-1.5 lg:flex"
+            >
+              {SPECIES_CATALOG.map((sp) => {
+                const active = sp.id === speciesId;
+                const sw =
+                  sp.swatches.find((item) => item.id === swatchBySpecies[sp.id]) ??
+                  sp.swatches[0];
+                return (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    aria-label={zh ? sp.nameZh : sp.nameEn}
+                    aria-pressed={active}
+                    onClick={() => {
+                      setSpeciesId(sp.id);
+                      if (soundOn && volume > 0) {
+                        audioSynth.play("meow", volume / 100, sp.id, true);
+                      }
+                    }}
+                    className={`flex h-[44px] w-[44px] items-center justify-center rounded-full transition-transform hover:scale-105 ${
+                      active
+                        ? "bg-[#f6f6f3] ring-[2.5px] ring-[#e9b53a]"
+                        : "bg-transparent hover:bg-[#dcdcd9]"
+                    }`}
+                  >
+                    <CatCanvas
+                      speciesId={sp.id}
+                      primaryColor={sw.id.endsWith("-default") ? null : sw.primary}
+                      eyeColor={sw.id.endsWith("-default") ? null : sw.eye}
+                      clip="idle"
+                      direction="down-left"
+                      fixedPhase={0.15}
+                      headOnly={true}
+                      scale={0.46}
+                      width={44}
+                      height={44}
+                      ariaLabel={zh ? sp.nameZh : sp.nameEn}
+                    />
+                  </button>
+                );
+              })}
+
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label={zh ? "切换毛色色卡" : "Choose coat swatch"}
+                  aria-expanded={swatchPopoverOpen}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSwatchPopoverOpen((v) => !v);
+                  }}
+                  className="flex h-[44px] w-[44px] items-center justify-center rounded-full transition-transform hover:scale-105"
+                >
+                  <span
+                    className="flex h-[34px] w-[34px] items-center justify-center rounded-full border-2 border-[#f6f6f3] shadow-xs"
+                    style={{ backgroundColor: currentSwatch.primary }}
+                  >
+                    <span
+                      className="h-3 w-3 rounded-full border border-white/80"
+                      style={{ backgroundColor: currentSwatch.eye }}
+                    />
+                  </span>
+                </button>
+
+                {swatchPopoverOpen && (
+                  <div
+                    role="menu"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute top-12 right-0 z-40 flex items-center gap-1 rounded-full bg-[#f6f6f3] px-2 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.14)]"
+                  >
+                    {currentSpecies.swatches.map((sw) => {
+                      const active = sw.id === currentSwatch.id;
+                      return (
+                        <button
+                          key={sw.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          aria-label={zh ? sw.nameZh : sw.nameEn}
+                          title={zh ? sw.nameZh : sw.nameEn}
+                          onClick={() => {
+                            setSwatchBySpecies((prev) => ({
+                              ...prev,
+                              [currentSpecies.id]: sw.id,
+                            }));
+                            setSwatchPopoverOpen(false);
+                          }}
+                          className="flex h-[40px] w-[40px] items-center justify-center rounded-full"
+                        >
+                          <span
+                            className={`flex h-7 w-7 items-center justify-center rounded-full border border-black/20 ${
+                              active ? "ring-2 ring-[#e9b53a] ring-offset-1" : ""
+                            }`}
+                            style={{ backgroundColor: sw.primary }}
+                          >
+                            <span
+                              className="h-2.5 w-2.5 rounded-full border border-white/80"
+                              style={{ backgroundColor: sw.eye }}
+                            />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </nav>
+        </div>
+
+        {/* Mobile & Tablet (`< lg`) 2nd Row: 3 Cats + All 5 Swatches Always Visible & >= 44px Touch Targets! */}
+        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-full bg-[#f6f6f3]/85 px-2.5 py-1 lg:hidden">
           <div
-            id="cats"
             role="group"
             aria-label={zh ? "选择猫咪角色" : "Choose cat"}
-            className="ml-1 flex items-center gap-1.5"
+            className="flex shrink-0 items-center gap-1"
           >
             {SPECIES_CATALOG.map((sp) => {
               const active = sp.id === speciesId;
@@ -744,10 +992,10 @@ export function PlaygroundApp() {
                       audioSynth.play("meow", volume / 100, sp.id, true);
                     }
                   }}
-                  className={`flex h-[44px] w-[44px] items-center justify-center rounded-full transition-transform hover:scale-105 ${
+                  className={`flex h-[44px] w-[44px] items-center justify-center rounded-full ${
                     active
-                      ? "bg-[#f6f6f3] ring-[2.5px] ring-[#e9b53a]"
-                      : "bg-transparent hover:bg-[#dcdcd9]"
+                      ? "bg-[#eaeaea] ring-2 ring-[#e9b53a]"
+                      : "bg-transparent"
                   }`}
                 >
                   <CatCanvas
@@ -758,111 +1006,81 @@ export function PlaygroundApp() {
                     direction="down-left"
                     fixedPhase={0.15}
                     headOnly={true}
-                    scale={0.46}
-                    width={44}
-                    height={44}
+                    scale={0.44}
+                    width={42}
+                    height={42}
                     ariaLabel={zh ? sp.nameZh : sp.nameEn}
                   />
                 </button>
               );
             })}
-
-            {/* Compact Swatch Popover Trigger (keeps header uncrowded at all widths!) */}
-            <div className="relative">
-              <button
-                type="button"
-                aria-label={zh ? "切换毛色色卡" : "Coat color swatch"}
-                aria-expanded={swatchPopoverOpen}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSwatchPopoverOpen((v) => !v);
-                }}
-                className="flex h-[36px] w-[36px] items-center justify-center rounded-full border-2 border-[#f6f6f3] shadow-xs transition-transform hover:scale-105"
-                style={{ backgroundColor: currentSwatch.primary }}
-              >
-                <span
-                  className="h-3 w-3 rounded-full border border-white/80"
-                  style={{ backgroundColor: currentSwatch.eye }}
-                />
-              </button>
-
-              {swatchPopoverOpen && (
-                <div
-                  role="menu"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute top-11 right-0 z-40 flex items-center gap-2 rounded-full bg-[#f6f6f3] p-2 shadow-[0_8px_24px_rgba(0,0,0,0.14)]"
-                >
-                  {currentSpecies.swatches.map((sw) => {
-                    const active = sw.id === currentSwatch.id;
-                    return (
-                      <button
-                        key={sw.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={active}
-                        aria-label={zh ? sw.nameZh : sw.nameEn}
-                        onClick={() => {
-                          setSwatchBySpecies((prev) => ({
-                            ...prev,
-                            [currentSpecies.id]: sw.id,
-                          }));
-                          setSwatchPopoverOpen(false);
-                        }}
-                        className={`flex h-7 w-7 items-center justify-center rounded-full border border-black/20 ${
-                          active ? "ring-2 ring-[#e9b53a] ring-offset-1" : ""
-                        }`}
-                        style={{ backgroundColor: sw.primary }}
-                      >
-                        <span
-                          className="h-2.5 w-2.5 rounded-full border border-white/80"
-                          style={{ backgroundColor: sw.eye }}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
           </div>
-        </nav>
+
+          <div
+            role="group"
+            aria-label={zh ? "切换毛色色卡" : "Choose coat swatch"}
+            className="flex items-center gap-0.5 overflow-x-auto"
+          >
+            {currentSpecies.swatches.map((sw) => {
+              const active = sw.id === currentSwatch.id;
+              return (
+                <button
+                  key={sw.id}
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={zh ? sw.nameZh : sw.nameEn}
+                  onClick={() =>
+                    setSwatchBySpecies((prev) => ({
+                      ...prev,
+                      [currentSpecies.id]: sw.id,
+                    }))
+                  }
+                  className="flex h-[44px] w-[40px] shrink-0 items-center justify-center rounded-full"
+                >
+                  <span
+                    className={`flex h-7 w-7 items-center justify-center rounded-full border border-black/20 ${
+                      active ? "ring-2 ring-[#e9b53a] ring-offset-1" : ""
+                    }`}
+                    style={{ backgroundColor: sw.primary }}
+                  >
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-white/80"
+                      style={{ backgroundColor: sw.eye }}
+                    />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </header>
 
       {/* =================================================================== */}
       {/* VIEW 1: PLAYGROUND (`#view-play`)                                   */}
       {/* =================================================================== */}
       {view === "play" ? (
-        <main className="relative h-[calc(100dvh-72px)] w-full">
+        <main ref={mainPlayRef} className="relative min-h-0 flex-1 w-full">
           {/* Top-right Mock macOS Desktop File: meow.txt (`.file`) */}
           {filePos && (
             <div
               data-ui-chrome="true"
               style={{ left: filePos.x, top: filePos.y }}
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                if (e.target instanceof HTMLInputElement) return;
-                e.preventDefault();
-                e.stopPropagation();
-                setFileSelected(true);
-                setFinderMenu(null);
-                const rect = e.currentTarget.getBoundingClientRect();
-                fileDragState.current = {
-                  pointerDown: true,
-                  startedGrab: false,
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  offX: e.clientX - rect.left,
-                  offY: e.clientY - rect.top,
-                };
-              }}
+              onPointerDown={handleFilePointerDown}
+              onPointerMove={handleFilePointerMove}
+              onPointerUp={endFilePointerDrag}
+              onPointerCancel={endFilePointerDrag}
+              onDoubleClick={() => setTextEditOpen(true)}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                const mainTop =
+                  mainPlayRef.current?.getBoundingClientRect().top ?? 72;
                 setFileSelected(true);
                 setFinderMenu({
                   x: Math.min(window.innerWidth - 216, Math.max(12, e.clientX)),
                   y: Math.min(
-                    window.innerHeight - 420,
-                    Math.max(76, e.clientY),
+                    window.innerHeight - mainTop - 390,
+                    Math.max(8, e.clientY - mainTop),
                   ),
                 });
                 wasmRef.current?.pg_trigger_dock_action(
@@ -872,11 +1090,12 @@ export function PlaygroundApp() {
                   performance.now(),
                 );
               }}
-              className={`absolute z-10 flex w-[92px] flex-col items-center gap-1 transition-opacity ${
-                fileDragging ? "opacity-80" : "opacity-100"
+              className={`absolute z-10 flex w-[92px] touch-none flex-col items-center gap-1 transition-opacity ${
+                fileDragging
+                  ? "cursor-grabbing opacity-80"
+                  : "cursor-grab opacity-100"
               }`}
             >
-              {/* 72x72 Paper-fold TXT SVG icon */}
               <div
                 className={`flex h-[72px] w-[72px] items-center justify-center rounded-[8px] ${
                   fileSelected ? "bg-black/[0.13]" : ""
@@ -918,7 +1137,7 @@ export function PlaygroundApp() {
                   type="text"
                   value={fileName}
                   autoFocus
-                  aria-label="Rename file"
+                  aria-label={zh ? "重命名文件" : "Rename file"}
                   onChange={(e) => setFileName(e.target.value)}
                   onBlur={() => setRenamingFile(false)}
                   onKeyDown={(e) => {
@@ -948,14 +1167,14 @@ export function PlaygroundApp() {
             </div>
           )}
 
-          {/* Full Authentic 16-Item Frosted macOS Finder Context Menu (`.mm`) */}
+          {/* Full Bilingual 16-Item Frosted macOS Finder Context Menu */}
           {finderMenu && (
             <div
               role="menu"
               data-ui-chrome="true"
-              style={{ left: finderMenu.x, top: finderMenu.y - 72 }}
+              style={{ left: finderMenu.x, top: finderMenu.y }}
               onPointerDown={(e) => e.stopPropagation()}
-              className="macos-menu absolute z-40 w-[200px] rounded-[6px] py-1 text-[13px] leading-[1.35] text-[#050505]"
+              className="macos-menu absolute z-40 w-[204px] rounded-[6px] py-1 text-[13px] leading-[1.35] text-[#050505]"
             >
               <button
                 type="button"
@@ -966,7 +1185,7 @@ export function PlaygroundApp() {
                 }}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Open</span>
+                <span>{zh ? "打开" : "Open"}</span>
               </button>
               <button
                 type="button"
@@ -977,7 +1196,7 @@ export function PlaygroundApp() {
                 }}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Open With</span>
+                <span>{zh ? "打开方式" : "Open With"}</span>
                 <span className="opacity-60">›</span>
               </button>
 
@@ -990,14 +1209,14 @@ export function PlaygroundApp() {
                   wasmRef.current?.pg_trigger_dock_action(
                     actionToIdx("shake-hard"),
                     finderMenu.x,
-                    finderMenu.y,
+                    finderMenu.y + 72,
                     performance.now(),
                   );
                   setFinderMenu(null);
                 }}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Move to Trash</span>
+                <span>{zh ? "移到废纸篓" : "Move to Trash"}</span>
               </button>
 
               <hr className="my-1 border-black/10" />
@@ -1011,7 +1230,7 @@ export function PlaygroundApp() {
                 }}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Get Info</span>
+                <span>{zh ? "显示简介" : "Get Info"}</span>
               </button>
               <button
                 type="button"
@@ -1022,7 +1241,7 @@ export function PlaygroundApp() {
                 }}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Rename</span>
+                <span>{zh ? "重命名" : "Rename"}</span>
               </button>
               <button
                 type="button"
@@ -1031,14 +1250,16 @@ export function PlaygroundApp() {
                   wasmRef.current?.pg_trigger_dock_action(
                     actionToIdx("scroll"),
                     finderMenu.x,
-                    finderMenu.y,
+                    finderMenu.y + 72,
                     performance.now(),
                   );
                   setFinderMenu(null);
                 }}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span className="truncate">Compress “{fileName}”</span>
+                <span className="truncate">
+                  {zh ? `压缩“${fileName}”` : `Compress “${fileName}”`}
+                </span>
               </button>
               <button
                 type="button"
@@ -1046,7 +1267,7 @@ export function PlaygroundApp() {
                 onClick={() => setFinderMenu(null)}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Duplicate</span>
+                <span>{zh ? "创建副本" : "Duplicate"}</span>
               </button>
               <button
                 type="button"
@@ -1054,7 +1275,7 @@ export function PlaygroundApp() {
                 onClick={() => setFinderMenu(null)}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Make Alias</span>
+                <span>{zh ? "制作替身" : "Make Alias"}</span>
               </button>
               <button
                 type="button"
@@ -1065,7 +1286,7 @@ export function PlaygroundApp() {
                 }}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Quick Look</span>
+                <span>{zh ? "快速查看" : "Quick Look"}</span>
               </button>
 
               <hr className="my-1 border-black/10" />
@@ -1076,7 +1297,7 @@ export function PlaygroundApp() {
                 onClick={() => setFinderMenu(null)}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Copy</span>
+                <span>{zh ? "拷贝" : "Copy"}</span>
               </button>
               <button
                 type="button"
@@ -1084,12 +1305,11 @@ export function PlaygroundApp() {
                 onClick={() => setFinderMenu(null)}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Share…</span>
+                <span>{zh ? "共享…" : "Share…"}</span>
               </button>
 
               <hr className="my-1 border-black/10" />
 
-              {/* 7 Interactive Finder Tag Dots (`menuitemradio`) */}
               <div className="flex items-center justify-between px-3 py-1.5">
                 {FINDER_TAGS.map((tag) => {
                   const checked = fileTagColor === tag.color;
@@ -1099,7 +1319,7 @@ export function PlaygroundApp() {
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
-                      aria-label={tag.name}
+                      aria-label={zh ? tag.zh : tag.name}
                       onClick={() => {
                         setFileTagColor((prev) =>
                           prev === tag.color ? null : tag.color,
@@ -1120,7 +1340,7 @@ export function PlaygroundApp() {
                 onClick={() => setFinderMenu(null)}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Tags…</span>
+                <span>{zh ? "标签…" : "Tags…"}</span>
               </button>
 
               <hr className="my-1 border-black/10" />
@@ -1132,14 +1352,14 @@ export function PlaygroundApp() {
                   wasmRef.current?.pg_trigger_dock_action(
                     actionToIdx("volume"),
                     finderMenu.x,
-                    finderMenu.y,
+                    finderMenu.y + 72,
                     performance.now(),
                   );
                   setFinderMenu(null);
                 }}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Quick Actions</span>
+                <span>{zh ? "快速操作" : "Quick Actions"}</span>
                 <span className="opacity-60">›</span>
               </button>
               <button
@@ -1148,49 +1368,51 @@ export function PlaygroundApp() {
                 onClick={() => setFinderMenu(null)}
                 className="flex w-full items-center justify-between px-3 py-1 text-left hover:bg-[#0a60d8] hover:text-white"
               >
-                <span>Services</span>
+                <span>{zh ? "服务" : "Services"}</span>
                 <span className="opacity-60">›</span>
               </button>
             </div>
           )}
 
-          {/* Exact 340x220 Fixed macOS TextEdit Window (`.mw`) */}
+          {/* Bilingual Fixed macOS TextEdit Window */}
           {textEditOpen && (
             <div
               role="dialog"
-              aria-label="meow.txt"
+              aria-label={fileName || "meow.txt"}
               data-ui-chrome="true"
-              className="fixed top-[240px] left-1/2 z-30 h-[220px] w-[340px] -translate-x-1/2 overflow-hidden rounded-[10px] border border-black/15 bg-white shadow-[0_18px_48px_rgba(0,0,0,0.2)]"
+              className="fixed top-[220px] left-1/2 z-30 h-[220px] w-[min(calc(100%-32px),340px)] -translate-x-1/2 overflow-hidden rounded-[10px] border border-black/15 bg-white shadow-[0_18px_48px_rgba(0,0,0,0.2)]"
             >
-              <div className="relative flex h-[28px] items-center border-b border-black/10 bg-gradient-to-b from-[#f0f0f0] to-[#e6e6e6] px-2.5">
+              <div className="relative flex h-[32px] items-center border-b border-black/10 bg-gradient-to-b from-[#f0f0f0] to-[#e6e6e6] px-2.5">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    aria-label="Close"
+                    aria-label={zh ? "关闭窗口" : "Close window"}
                     onClick={() => setTextEditOpen(false)}
-                    className="h-3 w-3 rounded-full border border-black/15 bg-[#ff5f57]"
+                    className="relative h-3.5 w-3.5 rounded-full border border-black/15 bg-[#ff5f57] after:absolute after:-inset-2 after:content-['']"
                   />
-                  <i className="block h-3 w-3 rounded-full border border-black/15 bg-[#febc2e]" />
-                  <i className="block h-3 w-3 rounded-full border border-black/15 bg-[#28c840]" />
+                  <i className="block h-3.5 w-3.5 rounded-full border border-black/15 bg-[#febc2e]" />
+                  <i className="block h-3.5 w-3.5 rounded-full border border-black/15 bg-[#28c840]" />
                 </div>
                 <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[13px] font-bold text-[#333333]">
                   {fileName || "meow.txt"}
                 </span>
               </div>
               <div className="type-mono whitespace-pre-line p-3.5 text-[13px] leading-[1.45] text-[#050505]">
-                {`meow\nmeow meow\nmeow meow meow\n\nTo do\n1. Nap\n2. Catch the yarn\n3. Nap again`}
+                {zh
+                  ? `喵\n喵喵\n喵喵喵\n\n今日待办\n1. 打个小盹\n2. 扑毛线球\n3. 再睡一觉`
+                  : `meow\nmeow meow\nmeow meow meow\n\nTo do\n1. Nap\n2. Catch the yarn\n3. Nap again`}
               </div>
             </div>
           )}
 
-          {/* Exact 40x230px Vertical Amber Volume Slider (`#vol`, auto-closes on idle) */}
+          {/* Vertical Amber Volume Slider (`#vol`, auto-closes on idle) */}
           {showVolBar && (
             <div
               id="vol"
               role="slider"
               tabIndex={0}
               data-ui-chrome="true"
-              aria-label="Volume"
+              aria-label={zh ? "音量调节" : "Volume"}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={volume}
@@ -1242,7 +1464,7 @@ export function PlaygroundApp() {
                   armVolumeAutoClose(1850);
                 }
               }}
-              className="fixed top-1/2 left-[27px] z-30 h-[230px] w-[40px] -translate-y-1/2 overflow-hidden rounded-[99px] bg-[#f6f6f3] shadow-[0_6px_18px_rgba(0,0,0,0.1)]"
+              className="fixed top-1/2 left-[18px] z-30 h-[230px] w-[44px] -translate-y-1/2 overflow-hidden rounded-[99px] bg-[#f6f6f3] shadow-[0_6px_18px_rgba(0,0,0,0.1)] sm:left-[27px]"
             >
               <i
                 aria-hidden="true"
@@ -1253,7 +1475,7 @@ export function PlaygroundApp() {
                   soundOn ? "bg-[#e9b53a]" : "bg-[#d4d4d1]"
                 }`}
               />
-              <span className="pointer-events-none absolute inset-x-0 bottom-0 flex h-[40px] items-center justify-center text-[#050505]">
+              <span className="pointer-events-none absolute inset-x-0 bottom-0 flex h-[44px] items-center justify-center text-[#050505]">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                   <path d="M11 5L6 9H2V15H6L11 19V5Z" fill="currentColor" />
                   <path
@@ -1268,71 +1490,74 @@ export function PlaygroundApp() {
           )}
 
           {/* =============================================================== */}
-          {/* BOTTOM 11-ACTION DOCK (`#moves`, exact 11-column grid, 1240px)  */}
+          {/* BOTTOM 11-ACTION DOCK (`#moves`, swipeable tray <xl, 11-col xl) */}
           {/* =============================================================== */}
           <div
-            id="moves"
             data-ui-chrome="true"
-            className="strip-scroll absolute bottom-[20px] left-1/2 z-10 w-[min(calc(100%-32px),1240px)] -translate-x-1/2"
+            className="absolute inset-x-3 bottom-3 z-10 mx-auto max-w-[1240px] sm:inset-x-5 sm:bottom-5"
           >
-            <div className="grid min-w-[780px] grid-cols-11">
-              {DOCK_MOVES.map((item) => {
-                const isOn = liveAction === item.id;
-                const isHovered = hoveredDock === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-pressed={isOn}
-                    onMouseEnter={() => setHoveredDock(item.id)}
-                    onMouseLeave={() =>
-                      setHoveredDock((cur) => (cur === item.id ? null : cur))
-                    }
-                    onClick={(e) => handleDockClick(item.id, e.currentTarget)}
-                    className="group relative flex h-[130px] flex-col items-center justify-end pb-1.5 text-center"
-                  >
-                    {/* 84 x 33.6px oval ground pad (`#e9b53a` when .on, `#dcdcd9` on hover) */}
-                    <i
-                      aria-hidden="true"
-                      className={`pointer-events-none absolute bottom-[24px] left-1/2 h-[32px] w-[84px] -translate-x-1/2 rounded-[50%] transition-colors ${
-                        isOn
-                          ? "bg-[#e9b53a]"
-                          : isHovered
-                            ? "bg-[#dcdcd9]"
-                            : "bg-transparent"
-                      }`}
-                    />
-                    <div className="pointer-events-none relative z-10 -mb-1">
-                      <CatCanvas
-                        speciesId={currentSpecies.id}
-                        primaryColor={primaryOverride}
-                        eyeColor={eyeOverride}
-                        clip={item.previewClip}
-                        direction="down-left"
-                        fixedPhase={
-                          isHovered || isOn ? undefined : item.previewPhase
-                        }
-                        paused={!isHovered && !isOn}
-                        scale={0.50}
-                        width={112}
-                        height={102}
-                        ariaLabel={zh ? item.zh : item.en}
-                      />
-                    </div>
-                    <span
-                      className={`relative z-10 truncate max-w-full px-0.5 text-[14px] leading-[1.2] ${
-                        isOn
-                          ? "font-bold text-[#050505]"
-                          : isHovered
-                            ? "font-medium text-[#050505]"
-                            : "font-medium text-[#4c4c4a]"
-                      }`}
+            <div
+              id="moves"
+              className="strip-scroll rounded-[24px] bg-[#f6f6f3]/80 px-2 py-1 backdrop-blur-xs xl:rounded-none xl:bg-transparent xl:p-0 xl:backdrop-blur-none"
+            >
+              <div className="flex items-end gap-1 xl:grid xl:grid-cols-11 xl:gap-0">
+                {DOCK_MOVES.map((item) => {
+                  const isOn = liveAction === item.id;
+                  const isHovered = hoveredDock === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={isOn}
+                      onMouseEnter={() => setHoveredDock(item.id)}
+                      onMouseLeave={() =>
+                        setHoveredDock((cur) => (cur === item.id ? null : cur))
+                      }
+                      onClick={(e) => handleDockClick(item.id, e.currentTarget)}
+                      className="group relative flex h-[116px] w-[86px] shrink-0 snap-start flex-col items-center justify-end pb-1.5 text-center sm:h-[128px] sm:w-[98px] xl:w-auto"
                     >
-                      {zh ? item.zh : item.en}
-                    </span>
-                  </button>
-                );
-              })}
+                      <i
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute bottom-[23px] left-1/2 h-[30px] w-[76px] -translate-x-1/2 rounded-[50%] transition-colors sm:w-[84px] ${
+                          isOn
+                            ? "bg-[#e9b53a]"
+                            : isHovered
+                              ? "bg-[#dcdcd9]"
+                              : "bg-transparent"
+                        }`}
+                      />
+                      <div className="pointer-events-none relative z-10 -mb-1">
+                        <CatCanvas
+                          speciesId={currentSpecies.id}
+                          primaryColor={primaryOverride}
+                          eyeColor={eyeOverride}
+                          clip={item.previewClip}
+                          direction="down-left"
+                          fixedPhase={
+                            isHovered || isOn ? undefined : item.previewPhase
+                          }
+                          paused={!isHovered && !isOn}
+                          scale={0.48}
+                          width={102}
+                          height={92}
+                          ariaLabel={zh ? item.zh : item.en}
+                        />
+                      </div>
+                      <span
+                        className={`relative z-10 max-w-full truncate px-1 text-[13px] leading-[1.2] sm:text-[14px] ${
+                          isOn
+                            ? "font-bold text-[#050505]"
+                            : isHovered
+                              ? "font-medium text-[#050505]"
+                              : "font-medium text-[#4c4c4a]"
+                        }`}
+                      >
+                        {zh ? item.zh : item.en}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </main>
@@ -1344,18 +1569,21 @@ export function PlaygroundApp() {
           id="view-sheet"
           className="relative z-10 mx-auto max-w-[1440px] px-4 pb-[72px] sm:px-7"
         >
-          {/* Top #player (`minmax(0, 1fr) 420px`, gap 0 48px) */}
           <section
             id="player"
-            className="grid grid-cols-1 items-center gap-y-8 pb-7 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-x-12"
+            className="grid grid-cols-1 items-center gap-y-6 pb-7 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-x-12"
           >
-            {/* Left `#view` (height 440px, circular stage ring + 8 direction dots + drag-to-rotate) */}
+            {/* Left `#view` — Large Stage Cat on Shaded 3D Platform Disc (exact play.catcursor.space/#sheet) */}
             <div
               ref={sheetStageRef}
               data-ui-chrome="true"
               onPointerDown={(e) => {
                 rotatingStageRef.current = true;
-                e.currentTarget.setPointerCapture(e.pointerId);
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
                 updateSheetDirFromPointer(e.clientX, e.clientY);
               }}
               onPointerMove={(e) => {
@@ -1370,45 +1598,50 @@ export function PlaygroundApp() {
                   // ignore
                 }
               }}
-              className="relative flex h-[380px] w-full items-center justify-center sm:h-[440px]"
+              className="relative flex h-[340px] w-full cursor-grab items-center justify-center active:cursor-grabbing sm:h-[440px]"
             >
-              {/* Circular stage ring & 8 directional dots (exact play.catcursor.space/#sheet stage) */}
+              {/* Shaded 3D Platform Disc + 8 Inset Directional Dots */}
               <svg
-                viewBox="0 0 460 220"
+                viewBox="0 0 460 210"
                 fill="none"
                 aria-hidden="true"
-                className="pointer-events-none absolute top-[54%] left-1/2 w-[min(92%,460px)] -translate-x-1/2 -translate-y-1/2"
+                className="pointer-events-none absolute top-[62%] left-1/2 w-[min(92%,450px)] -translate-x-1/2 -translate-y-1/2"
               >
-                {/* Soft grey platform oval */}
-                <ellipse cx="230" cy="110" rx="142" ry="56" fill="#dcdcd9" fillOpacity="0.68" />
-                {/* Outer directional ring */}
+                {/* 3D disc base rim thickness */}
                 <ellipse
                   cx="230"
-                  cy="110"
-                  rx="192"
-                  ry="76"
-                  stroke="#cfcfcc"
-                  strokeWidth="1.5"
+                  cy="112"
+                  rx="196"
+                  ry="74"
+                  fill="#cececa"
+                />
+                {/* Shaded top disc surface */}
+                <ellipse
+                  cx="230"
+                  cy="105"
+                  rx="196"
+                  ry="74"
+                  fill="#dcdcd8"
                 />
                 {RING_DIRECTIONS.map((rd) => {
                   const rad = (rd.angleDeg * Math.PI) / 180;
-                  const dx = 230 + Math.cos(rad) * 192;
-                  const dy = 110 + Math.sin(rad) * 76;
+                  const dx = 230 + Math.cos(rad) * 170;
+                  const dy = 105 + Math.sin(rad) * 63;
                   const active = sheetDir === rd.dir;
                   return (
                     <circle
                       key={rd.dir}
                       cx={dx}
                       cy={dy}
-                      r={active ? 6.5 : 4}
-                      fill={active ? "#e9b53a" : "#bdbdb9"}
+                      r={active ? 6.5 : 3.6}
+                      fill={active ? "#e9b53a" : "#b8b8b3"}
                     />
                   );
                 })}
               </svg>
 
-              {/* Big real-WASM stage cat */}
-              <div className="pointer-events-none relative z-10 -mt-10">
+              {/* Full-Scale Real-WASM Stage Cat */}
+              <div className="pointer-events-none relative z-10 -mt-8 sm:-mt-10">
                 <CatCanvas
                   speciesId={currentSpecies.id}
                   primaryColor={primaryOverride}
@@ -1419,26 +1652,27 @@ export function PlaygroundApp() {
                   paused={!sheetPlaying}
                   fixedPhase={sheetPlaying ? undefined : sheetPhase}
                   showBones={showBones}
-                  scale={1.85}
-                  width={420}
-                  height={368}
-                  className="max-w-full h-auto"
-                  onPhaseTick={(p) => {
-                    const f = Math.floor(p * sheetMeta.frames);
-                    setSheetFrame(f);
-                  }}
-                  ariaLabel={`${sheetMeta.nameEn} stage preview`}
+                  scale={2.36}
+                  width={460}
+                  height={400}
+                  className="h-auto max-w-full"
+                  onPhaseTick={handleStagePhaseTick}
+                  ariaLabel={
+                    zh
+                      ? `${sheetMeta.nameZh} 主舞台预览`
+                      : `${sheetMeta.nameEn} stage preview`
+                  }
                 />
               </div>
             </div>
 
-            {/* Right `#panel` (`420px` wide, unboxed on `#eaeaea`, gap 22px) */}
+            {/* Right `#panel` */}
             <div
               id="panel"
               data-ui-chrome="true"
               className="flex flex-col gap-[22px]"
             >
-              {/* 16 Clip Pill Buttons (`44px` tall, `#f6f6f3` idle / `#e9b53a` bold active) */}
+              {/* 16 Clip Pill Buttons (44px touch height) */}
               <div id="clips" className="flex flex-wrap gap-1.5">
                 {CLIPS_CATALOG.map((clip) => {
                   const active = sheetClip === clip.id;
@@ -1451,7 +1685,7 @@ export function PlaygroundApp() {
                         setSheetClip(clip.id);
                         setSheetFrame(0);
                       }}
-                      className={`inline-flex h-[42px] items-center justify-center rounded-[21px] px-3.5 text-[15px] transition-colors ${
+                      className={`inline-flex h-[44px] items-center justify-center rounded-[22px] px-3.5 text-[14px] transition-colors sm:text-[15px] ${
                         active
                           ? "bg-[#e9b53a] font-bold text-[#050505]"
                           : "bg-[#f6f6f3] font-medium text-[#4c4c4a] hover:bg-[#dcdcd9] hover:text-[#050505]"
@@ -1556,8 +1790,8 @@ export function PlaygroundApp() {
                 />
               </div>
 
-              {/* `#aim`: 144px 3x3 `#dirs` pad + `#opts` (Speed pills + Show bones) */}
-              <div className="grid grid-cols-[144px_minmax(0,1fr)] items-start gap-6">
+              {/* `#aim`: 144px 3x3 `#dirs` pad + `#opts` (Speed pills + clean single-language Show bones) */}
+              <div className="grid grid-cols-[144px_minmax(0,1fr)] items-start gap-5 sm:gap-6">
                 <div className="grid grid-cols-3 gap-[6px]">
                   {DIRS_PAD.map((cell) => {
                     if (cell.dir === "center") {
@@ -1615,7 +1849,7 @@ export function PlaygroundApp() {
                           type="button"
                           aria-pressed={active}
                           onClick={() => setSheetSpeed(sp)}
-                          className={`inline-flex h-[44px] items-center justify-center rounded-[22px] px-4 text-[15px] tabular-nums transition-colors ${
+                          className={`inline-flex h-[44px] items-center justify-center rounded-[22px] px-3.5 text-[15px] tabular-nums transition-colors ${
                             active
                               ? "bg-[#e9b53a] font-bold text-[#050505]"
                               : "bg-[#f6f6f3] font-medium text-[#4c4c4a] hover:bg-[#dcdcd9] hover:text-[#050505]"
@@ -1632,13 +1866,13 @@ export function PlaygroundApp() {
                       type="button"
                       aria-pressed={showBones}
                       onClick={() => setShowBones((b) => !b)}
-                      className={`inline-flex h-[44px] items-center justify-center rounded-[22px] px-5 text-[15px] transition-colors ${
+                      className={`inline-flex h-[44px] items-center justify-center rounded-[22px] px-5 text-[15px] whitespace-nowrap transition-colors ${
                         showBones
                           ? "bg-[#e9b53a] font-bold text-[#050505]"
                           : "bg-[#f6f6f3] font-medium text-[#4c4c4a] hover:bg-[#dcdcd9] hover:text-[#050505]"
                       }`}
                     >
-                      {zh ? "显示骨骼 (Show bones)" : "Show bones"}
+                      {zh ? "显示骨骼" : "Show bones"}
                     </button>
                   </div>
                 </div>
@@ -1646,34 +1880,27 @@ export function PlaygroundApp() {
             </div>
           </section>
 
-          {/* Bottom `#rows`: All 16 Single-Canvas 16-Frame Sprite Strips */}
+          {/* Bottom `#rows`: All 16 Memoized Single-Canvas 16-Frame Sprite Strips */}
           <div id="rows" data-ui-chrome="true">
-            {CLIPS_CATALOG.map((clip) => (
-              <SpriteStripRow
-                key={clip.id}
-                locale={locale}
-                clip={clip}
-                speciesId={currentSpecies.id}
-                primaryColor={primaryOverride}
-                eyeColor={eyeOverride}
-                direction={sheetDir}
-                showBones={showBones}
-                isActiveClip={sheetClip === clip.id}
-                activeFrame={sheetClip === clip.id ? sheetFrame : 0}
-                onSelectTitle={() => {
-                  setSheetClip(clip.id);
-                  setSheetFrame(0);
-                  setSheetPlaying(true);
-                  window.scrollTo({ top: 0, behavior: "smooth" });
-                }}
-                onSelectFrame={(targetFrame) => {
-                  setSheetClip(clip.id);
-                  setSheetFrame(targetFrame);
-                  setSheetPlaying(false);
-                  window.scrollTo({ top: 0, behavior: "smooth" });
-                }}
-              />
-            ))}
+            {CLIPS_CATALOG.map((clip) => {
+              const isActive = sheetClip === clip.id;
+              return (
+                <SpriteStripRow
+                  key={clip.id}
+                  locale={locale}
+                  clip={clip}
+                  speciesId={currentSpecies.id}
+                  primaryColor={primaryOverride}
+                  eyeColor={eyeOverride}
+                  direction={sheetDir}
+                  showBones={showBones}
+                  isActiveClip={isActive}
+                  activeFrame={isActive ? sheetFrame : 0}
+                  onSelectFrame={(idx) => handleSelectStripFrame(clip.id, idx)}
+                  onSelectTitle={() => handleSelectStripTitle(clip.id)}
+                />
+              );
+            })}
           </div>
         </main>
       )}

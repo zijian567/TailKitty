@@ -11,7 +11,7 @@ mod dsp;
 
 use paw_core::clips::{evaluate_clip_pose, ClipEvalDynamics};
 use paw_core::controller::{GrabOptions, GrabSource, PetController, SoundEvent, SoundKind};
-use paw_core::rig3d::PawSide;
+use paw_core::rig3d::{project_rig_pose, PawSide, ProjectedPoint, RigPose3D};
 use paw_core::species::{SpeciesProfile, ORANGE_CAT_ID, RENDER_SCALE, SPECIES};
 use paw_core::types::{ActionTriggerId, ClipId, Direction8, PetSettings};
 use paw_core::yarn::YarnBallPhysics;
@@ -22,6 +22,9 @@ use paw_render::sticker::{
 use paw_render::CpuFrameBuffer;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+};
 
 const USE_DEFAULT_COLOR: u32 = 0xFFFF_FFFF;
 
@@ -304,6 +307,121 @@ thread_local! {
 }
 
 // ---------------------------------------------------------------------------
+// Delicate Screen-Proportional 3D Skeleton Overlay (matches play.catcursor.space/#sheet)
+// ---------------------------------------------------------------------------
+
+fn hex_color(r: u8, g: u8, b: u8, a: f32) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.anti_alias = true;
+    p.set_color(
+        Color::from_rgba((r as f32) / 255.0, (g as f32) / 255.0, (b as f32) / 255.0, a)
+            .unwrap_or(Color::WHITE),
+    );
+    p
+}
+
+fn draw_delicate_web_bones(
+    pix: &mut Pixmap,
+    pose: &RigPose3D,
+    facing_angle_rad: f64,
+    cx: f64,
+    gy: f64,
+    scale: f64,
+    dpr: f64,
+) {
+    let rig = project_rig_pose(pose, facing_angle_rad, cx, gy, scale);
+    let tf = Transform::from_scale(dpr as f32, dpr as f32);
+
+    // Screen-proportional delicate stroke & joint sizes:
+    // - On #sheet main stage (scale ~ 5.2): line ~ 1.75px, joint radius ~ 2.25px
+    // - On 16-frame strip cells (scale ~ 1.15): line ~ 0.95px, joint radius ~ 1.18px
+    let line_w = ((scale as f32) * 0.33).clamp(0.92, 1.82);
+    let joint_r = ((scale as f32) * 0.42).clamp(1.12, 2.28);
+    let ring_w = ((scale as f32) * 0.22).clamp(0.70, 1.18);
+
+    let lerp_pt = |a: ProjectedPoint, b: ProjectedPoint, t: f64| -> ProjectedPoint {
+        ProjectedPoint {
+            sx: a.sx + (b.sx - a.sx) * t,
+            sy: a.sy + (b.sy - a.sy) * t,
+            depth: a.depth + (b.depth - a.depth) * t,
+        }
+    };
+
+    let draw_seg = |pix: &mut Pixmap, a: ProjectedPoint, b: ProjectedPoint, rgb: (u8, u8, u8)| {
+        let mut pb = PathBuilder::new();
+        pb.move_to(a.sx as f32, a.sy as f32);
+        pb.line_to(b.sx as f32, b.sy as f32);
+        if let Some(path) = pb.finish() {
+            let stroke = Stroke {
+                width: line_w,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            pix.stroke_path(&path, &hex_color(rgb.0, rgb.1, rgb.2, 0.92), &stroke, tf, None);
+        }
+    };
+
+    let draw_joint = |pix: &mut Pixmap, pt: ProjectedPoint, rgb: (u8, u8, u8), r_mult: f32| {
+        if let Some(cp) = PathBuilder::from_circle(pt.sx as f32, pt.sy as f32, joint_r * r_mult) {
+            pix.fill_path(&cp, &hex_color(255, 255, 255, 0.96), FillRule::Winding, tf, None);
+            let stroke = Stroke {
+                width: ring_w,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            pix.stroke_path(&cp, &hex_color(rgb.0, rgb.1, rgb.2, 0.95), &stroke, tf, None);
+        }
+    };
+
+    // Tail chain (soft lavender #B07CFF)
+    let c_tail = (176, 124, 255);
+    for i in 0..rig.tail.len().saturating_sub(1) {
+        draw_seg(pix, rig.tail[i], rig.tail[i + 1], c_tail);
+    }
+    for i in (1..rig.tail.len()).step_by(2) {
+        draw_joint(pix, rig.tail[i], c_tail, 0.86);
+    }
+
+    // Limbs (left sky #33B5E5, right coral #FF5D73)
+    for (limb, col) in [
+        (rig.leg_fl, (51, 181, 229)),
+        (rig.leg_bl, (51, 181, 229)),
+        (rig.leg_fr, (255, 93, 115)),
+        (rig.leg_br, (255, 93, 115)),
+    ] {
+        draw_seg(pix, limb.hip, limb.knee, col);
+        draw_seg(pix, limb.knee, limb.paw, col);
+        draw_joint(pix, limb.hip, col, 0.92);
+        draw_joint(pix, limb.knee, col, 0.92);
+        draw_joint(pix, limb.paw, col, 0.98);
+    }
+
+    // Spine & head (warm amber #EAB73C)
+    let c_spine = (234, 183, 60);
+    draw_seg(pix, rig.hip, rig.spine, c_spine);
+    draw_seg(pix, rig.spine, rig.chest, c_spine);
+    draw_seg(pix, rig.chest, rig.neck, c_spine);
+    draw_seg(pix, rig.neck, rig.head, c_spine);
+    draw_joint(pix, rig.hip, c_spine, 0.96);
+    draw_joint(pix, rig.spine, c_spine, 0.96);
+    draw_joint(pix, rig.chest, c_spine, 0.96);
+    draw_joint(pix, rig.head, c_spine, 1.06);
+
+    // Ears (mint #5FD38D) — inset ear tips slightly (0.80) so joints stay neatly inside ear silhouette!
+    let c_ear = (95, 211, 141);
+    let ear_l_in = lerp_pt(rig.ear_l_base, rig.ear_l_tip, 0.80);
+    let ear_r_in = lerp_pt(rig.ear_r_base, rig.ear_r_tip, 0.80);
+    draw_seg(pix, rig.head, rig.ear_l_base, c_ear);
+    draw_seg(pix, rig.ear_l_base, ear_l_in, c_ear);
+    draw_seg(pix, rig.head, rig.ear_r_base, c_ear);
+    draw_seg(pix, rig.ear_r_base, ear_r_in, c_ear);
+    draw_joint(pix, ear_l_in, c_ear, 0.88);
+    draw_joint(pix, ear_r_in, c_ear, 0.88);
+}
+
+// ---------------------------------------------------------------------------
 // 1. Direct Clip & Multi-Frame Strip Renderer (Landing, Dock, #sheet)
 // ---------------------------------------------------------------------------
 
@@ -351,12 +469,13 @@ pub extern "C" fn clip_render(
         } else {
             // Sample full clip cycle so scale & ground line stay 100% constant across frames
             // while mathematically guaranteeing zero clipping of ears, raised tail, Zzz, or MEOW bubble.
-            let mut min_lx = -26.0_f64;
-            let mut max_lx = 26.0_f64;
-            let mut min_ly = -47.0_f64;
-            let mut max_ly = 10.5_f64;
+            let mut min_lx = f64::INFINITY;
+            let mut max_lx = f64::NEG_INFINITY;
+            let mut min_ly = f64::INFINITY;
+            let mut max_ly = f64::NEG_INFINITY;
             let dyn_default = ClipEvalDynamics::default();
-            for s in [0.0, 0.125, 0.25, 0.375, 0.45, 0.5, 0.625, 0.75, 0.875] {
+            for step in 0..12 {
+                let s = (step as f64) / 12.0;
                 let p_sample = evaluate_clip_pose(clip, s, species, &dyn_default);
                 let b = estimate_pet_world_bounds(
                     &p_sample,
@@ -367,7 +486,7 @@ pub extern "C" fn clip_render(
                     1.0,
                     1.55,
                     true,
-                    bones,
+                    false,
                 );
                 min_lx = min_lx.min(b.x);
                 max_lx = max_lx.max(b.x + b.width);
@@ -378,14 +497,14 @@ pub extern "C" fn clip_render(
             let pad = 2.5;
             let avail_w = ((lw as f64) - pad * 2.0).max(16.0);
             let avail_h = ((lh as f64) - pad * 2.0).max(16.0);
-            let span_w = (max_lx - min_lx).max(32.0);
-            let span_h = (max_ly - min_ly).max(32.0);
+            let span_w = (max_lx - min_lx).max(38.0);
+            let span_h = (max_ly - min_ly).max(41.0);
             let fit_scale = (avail_w / span_w).min(avail_h / span_h);
-            let sc = (RENDER_SCALE * scale_mult.clamp(0.2, 3.0)).min(fit_scale);
+            let sc = (RENDER_SCALE * scale_mult.clamp(0.2, 3.2)).min(fit_scale);
 
             let min_gy = (-min_ly) * sc + pad;
             let max_gy = ((lh as f64) - pad - max_ly * sc).max(min_gy);
-            let gy = ((lh as f64) * 0.82).clamp(min_gy, max_gy);
+            let gy = ((lh as f64) * 0.80).clamp(min_gy, max_gy);
 
             let min_cx = (-min_lx) * sc + pad;
             let max_cx = ((lw as f64) - pad - max_lx * sc).max(min_cx);
@@ -397,7 +516,7 @@ pub extern "C" fn clip_render(
         opts.custom_primary_color = primary_hex.as_deref();
         opts.custom_eye_color = eye_hex.as_deref();
         opts.head_only = is_head_only;
-        opts.show_bones = bones;
+        opts.show_bones = false;
         opts.show_ground_shadow = !is_head_only;
 
         let ClipRendererState {
@@ -406,6 +525,17 @@ pub extern "C" fn clip_render(
             rgba_out,
         } = &mut *st;
         renderer.render(fb, &opts);
+        if bones {
+            draw_delicate_web_bones(
+                fb.pixmap_mut(),
+                &pose,
+                dir.angle_rad(),
+                cx,
+                gy,
+                scale,
+                dpr_clamped,
+            );
+        }
         unpremultiply_rgba_into(fb.rgba_bytes(), rgba_out);
         rgba_out.as_ptr()
     })
@@ -451,10 +581,10 @@ pub extern "C" fn strip_render(
         let dyn_default = ClipEvalDynamics::default();
 
         // Compute cycle-wide cell envelope so no frame in the strip ever clips its cell
-        let mut min_lx = -26.0_f64;
-        let mut max_lx = 26.0_f64;
-        let mut min_ly = -47.0_f64;
-        let mut max_ly = 10.5_f64;
+        let mut min_lx = f64::INFINITY;
+        let mut max_lx = f64::NEG_INFINITY;
+        let mut min_ly = f64::INFINITY;
+        let mut max_ly = f64::NEG_INFINITY;
         for i in 0..count {
             let phase = (i as f64) / (count as f64);
             let p_sample = evaluate_clip_pose(clip, phase, species, &dyn_default);
@@ -467,7 +597,7 @@ pub extern "C" fn strip_render(
                 1.0,
                 1.55,
                 true,
-                bones,
+                false,
             );
             min_lx = min_lx.min(b.x);
             max_lx = max_lx.max(b.x + b.width);
@@ -478,13 +608,13 @@ pub extern "C" fn strip_render(
         let pad = 2.0;
         let avail_w = ((cw as f64) - pad * 2.0).max(16.0);
         let avail_h = ((ch as f64) - pad * 2.0).max(16.0);
-        let fit_scale = (avail_w / (max_lx - min_lx).max(32.0))
-            .min(avail_h / (max_ly - min_ly).max(32.0));
+        let fit_scale = (avail_w / (max_lx - min_lx).max(38.0))
+            .min(avail_h / (max_ly - min_ly).max(41.0));
         let scale = (RENDER_SCALE * scale_mult.clamp(0.25, 1.5)).min(fit_scale);
 
         let min_gy_off = (-min_ly) * scale + pad;
         let max_gy_off = ((ch as f64) - pad - max_ly * scale).max(min_gy_off);
-        let gy_off = ((ch as f64) * 0.82).clamp(min_gy_off, max_gy_off);
+        let gy_off = ((ch as f64) * 0.80).clamp(min_gy_off, max_gy_off);
 
         let min_cx_off = (-min_lx) * scale + pad;
         let max_cx_off = ((cw as f64) - pad - max_lx * scale).max(min_cx_off);
@@ -506,9 +636,20 @@ pub extern "C" fn strip_render(
             let mut opts = RenderPetOptions::new(&pose, dir.angle_rad(), species, cx, gy, scale);
             opts.custom_primary_color = primary_hex.as_deref();
             opts.custom_eye_color = eye_hex.as_deref();
-            opts.show_bones = bones;
+            opts.show_bones = false;
             opts.show_ground_shadow = true;
             renderer.render(fb, &opts);
+            if bones {
+                draw_delicate_web_bones(
+                    fb.pixmap_mut(),
+                    &pose,
+                    dir.angle_rad(),
+                    cx,
+                    gy,
+                    scale,
+                    dpr_c,
+                );
+            }
         }
 
         unpremultiply_rgba_into(fb.rgba_bytes(), rgba_out);
@@ -587,6 +728,56 @@ pub extern "C" fn pg_init(width: f64, height: f64, dpr: f64, now_ms: f64) {
         st.file_grab_active = false;
         st.initialized_positions = true;
         st.initial_intro_load = true;
+        st.intro_pointer_origin = None;
+        st.sound_queue.clear();
+    });
+}
+
+/// Initializes an ambient cursor-following companion cat for the Landing Page (`/`),
+/// starting ready-to-chase without the 5-second Playground `Load` intro spinner.
+#[no_mangle]
+pub extern "C" fn pg_init_ambient(width: f64, height: f64, dpr: f64, now_ms: f64) {
+    PG_STATE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        let w = width.clamp(280.0, 3840.0);
+        let h = height.clamp(240.0, 2400.0);
+        let max_dpr = if w * h > 1_600_000.0 { 1.35 } else { 1.75 };
+        let dpr_c = dpr.clamp(1.0, max_dpr);
+
+        let preserved_settings = st.ctrl.settings.clone();
+        let start_x = (w * 0.56).clamp(120.0, (w - 120.0).max(120.0));
+        let start_y = (h * 0.22).clamp(108.0, (h - 96.0).max(108.0));
+        let mut ctrl = PetController::new(start_x, start_y, 0x7A11_C472);
+        ctrl.update_settings(preserved_settings);
+        ctrl.stage_viewport = (w, h);
+        ctrl.facing_angle = std::f64::consts::FRAC_PI_4 * 3.0;
+        ctrl.direction = Direction8::DownLeft;
+
+        let base_ms = if now_ms.is_finite() {
+            now_ms.max(200.0)
+        } else {
+            200.0
+        };
+        let _ = ctrl.step(0.016, base_ms, None);
+
+        st.width = w;
+        st.height = h;
+        st.dpr = dpr_c;
+        st.clock_ms = base_ms;
+        st.ctrl = ctrl;
+        st.fb.resize_if_needed(w.round() as u32, h.round() as u32, dpr_c);
+        st.pointer_down_pt = None;
+        st.arm_cat_body_drag = false;
+        st.dragging_cat_body = false;
+        st.yarn_down_pt = None;
+        st.yarn_drag_moved = false;
+        st.yarn_vel_samples.clear();
+        st.last_yarn_dribble_ms = 0.0;
+        st.last_user_pointer_ms = base_ms;
+        st.auto_chase_kicks = 0;
+        st.file_grab_active = false;
+        st.initialized_positions = true;
+        st.initial_intro_load = false;
         st.intro_pointer_origin = None;
         st.sound_queue.clear();
     });
@@ -1221,10 +1412,21 @@ pub extern "C" fn pg_step_and_render(
         );
         opts.custom_primary_color = ctrl.settings.custom_primary_color.as_deref();
         opts.custom_eye_color = ctrl.settings.custom_eye_color.as_deref();
-        opts.show_bones = *show_bones;
+        opts.show_bones = false;
         opts.show_ground_shadow = true;
         opts.render_world_hit_ticks = true;
         renderer.render(fb, &opts);
+        if *show_bones {
+            draw_delicate_web_bones(
+                fb.pixmap_mut(),
+                &pose,
+                ctrl.facing_angle,
+                ctrl.x,
+                ctrl.y,
+                render_scale,
+                *dpr,
+            );
+        }
 
         if draw_yarn != 0 && !yarn_behind {
             renderer.render_yarn_ball_reused(fb.pixmap_mut(), *dpr as f32, yarn, 0.0, 0.0, 1.0);

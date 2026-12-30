@@ -16,7 +16,7 @@ export const Slider = React.forwardRef<
   <SliderPrimitive.Root
     ref={ref}
     className={cn(
-      "relative flex w-full touch-none select-none items-center py-2 cursor-pointer",
+      "relative flex min-h-[44px] w-full touch-none select-none items-center py-2.5 cursor-pointer data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45",
       className,
     )}
     {...props}
@@ -29,7 +29,7 @@ export const Slider = React.forwardRef<
         )}
       />
     </SliderPrimitive.Track>
-    <SliderPrimitive.Thumb className="block h-[18px] w-[18px] rounded-full border-2 border-[#050505] bg-[#f6f6f3] transition-transform duration-150 hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#050505] disabled:pointer-events-none disabled:opacity-50" />
+    <SliderPrimitive.Thumb className="relative block h-[22px] w-[22px] rounded-full border-2 border-[#050505] bg-[#f6f6f3] transition-transform duration-150 after:absolute after:-inset-2.5 after:content-[''] hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#050505] disabled:pointer-events-none disabled:opacity-50" />
   </SliderPrimitive.Root>
 ));
 Slider.displayName = SliderPrimitive.Root.displayName;

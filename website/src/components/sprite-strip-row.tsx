@@ -5,9 +5,11 @@ import {
   blitWasmRgbaToCanvas,
   clipToIdx,
   dirToIdx,
+  getLoadedPawWasm,
   hexToRgbU32,
   loadPawWasm,
   speciesToIdx,
+  type PawWasmExports,
 } from "@/lib/paw-wasm";
 import type { ClipMeta, Direction8, Locale, SpeciesId } from "@/lib/tailkitty-data";
 
@@ -26,13 +28,10 @@ export interface SpriteStripRowProps {
 }
 
 /**
- * Single-canvas 16-frame sampled sprite strip row matching `play.catcursor.space/#sheet` `#rows`:
- * - Samples up to 16 evenly spaced frames (`16 of 32 frames, 4 s` or `12 frames, 0.44 s`).
- * - At wide viewports (`>= 1220px` container), renders a crisp `1 × N` horizontal row;
- *   at medium widths (`>= 620px`), wraps into an `8 × 2` grid; on mobile, `4 × 4`.
- * - Positions a single gliding `#e9b53a` `.now` amber oval underneath the active frame.
+ * Single-canvas 16-frame sampled sprite strip row matching `play.catcursor.space/#sheet` `#rows`.
+ * Memoized so inactive rows never re-render when the active clip's frame counter advances.
  */
-export function SpriteStripRow({
+function SpriteStripRowInner({
   locale,
   clip,
   speciesId,
@@ -56,7 +55,7 @@ export function SpriteStripRow({
     cellH: number;
   }>({
     cols: sampleCount,
-    cellW: 85,
+    cellW: 80,
     cellH: 104,
   });
 
@@ -65,10 +64,15 @@ export function SpriteStripRow({
     const el = wrapperRef.current;
     if (!el) return;
     const measure = () => {
-      const w = Math.max(280, Math.floor(el.getBoundingClientRect().width));
-      const cols = w >= 1040 ? sampleCount : w >= 560 ? Math.min(8, sampleCount) : Math.min(4, sampleCount);
-      const cellW = Math.max(58, Math.min(92, Math.floor(w / cols)));
-      const cellH = cols === sampleCount ? 104 : 116;
+      const w = Math.max(260, Math.floor(el.getBoundingClientRect().width));
+      const cols =
+        w >= 1040
+          ? sampleCount
+          : w >= 540
+            ? Math.min(8, sampleCount)
+            : Math.min(4, sampleCount);
+      const cellW = Math.max(52, Math.min(90, Math.floor(w / cols)));
+      const cellH = cols === sampleCount ? 104 : 112;
       setGridLayout((prev) =>
         prev.cols === cols && prev.cellW === cellW && prev.cellH === cellH
           ? prev
@@ -91,30 +95,39 @@ export function SpriteStripRow({
     let cancelled = false;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    loadPawWasm()
-      .then((wasm) => {
-        if (cancelled) return;
-        const ptr = wasm.strip_render(
-          speciesToIdx(speciesId),
-          hexToRgbU32(primaryColor),
-          hexToRgbU32(eyeColor),
-          clipToIdx(clip.id),
-          dirToIdx(direction),
-          showBones ? 1 : 0,
-          sampleCount,
-          gridLayout.cols,
-          gridLayout.cellW,
-          gridLayout.cellH,
-          dpr,
-          0.52,
-        );
-        const pw = wasm.clip_buf_width();
-        const ph = wasm.clip_buf_height();
+    const paintStrip = (wasm: PawWasmExports) => {
+      if (cancelled) return;
+      const ptr = wasm.strip_render(
+        speciesToIdx(speciesId),
+        hexToRgbU32(primaryColor),
+        hexToRgbU32(eyeColor),
+        clipToIdx(clip.id),
+        dirToIdx(direction),
+        showBones ? 1 : 0,
+        sampleCount,
+        gridLayout.cols,
+        gridLayout.cellW,
+        gridLayout.cellH,
+        dpr,
+        0.54,
+      );
+      const pw = wasm.clip_buf_width();
+      const ph = wasm.clip_buf_height();
+      if (canvas.width !== pw || canvas.height !== ph) {
         canvas.width = pw;
         canvas.height = ph;
-        blitWasmRgbaToCanvas(ctx, wasm.memory, ptr, pw, ph);
-      })
-      .catch(() => {});
+      }
+      blitWasmRgbaToCanvas(ctx, wasm.memory, ptr, pw, ph);
+    };
+
+    const cached = getLoadedPawWasm();
+    if (cached) {
+      paintStrip(cached);
+    } else {
+      loadPawWasm()
+        .then(paintStrip)
+        .catch(() => {});
+    }
 
     return () => {
       cancelled = true;
@@ -134,10 +147,12 @@ export function SpriteStripRow({
   const totalW = gridLayout.cols * gridLayout.cellW;
   const totalH = rows * gridLayout.cellH;
 
-  const activeSampleIdx = Math.min(
-    sampleCount - 1,
-    Math.floor((activeFrame / Math.max(1, clip.frames)) * sampleCount),
-  );
+  const activeSampleIdx = isActiveClip
+    ? Math.min(
+        sampleCount - 1,
+        Math.floor((activeFrame / Math.max(1, clip.frames)) * sampleCount),
+      )
+    : 0;
   const activeCol = activeSampleIdx % gridLayout.cols;
   const activeRow = Math.floor(activeSampleIdx / gridLayout.cols);
 
@@ -159,7 +174,7 @@ export function SpriteStripRow({
         <button
           type="button"
           onClick={onSelectTitle}
-          className="hover:underline cursor-pointer"
+          className="min-h-[36px] hover:underline cursor-pointer"
         >
           {zh ? clip.nameZh : clip.nameEn}
         </button>
@@ -168,8 +183,7 @@ export function SpriteStripRow({
         </span>
       </h3>
 
-      <div ref={wrapperRef} className="relative w-full">
-        {/* Gliding .now amber oval beneath the active frame */}
+      <div ref={wrapperRef} className="relative w-full overflow-hidden">
         {isActiveClip && (
           <div
             aria-hidden="true"
@@ -200,8 +214,13 @@ export function SpriteStripRow({
               rows - 1,
               Math.max(0, Math.floor(ly / gridLayout.cellH)),
             );
-            const sampleIdx = Math.min(sampleCount - 1, row * gridLayout.cols + col);
-            const targetFrame = Math.floor((sampleIdx / sampleCount) * clip.frames);
+            const sampleIdx = Math.min(
+              sampleCount - 1,
+              row * gridLayout.cols + col,
+            );
+            const targetFrame = Math.floor(
+              (sampleIdx / sampleCount) * clip.frames,
+            );
             onSelectFrame(targetFrame);
           }}
           role="button"
@@ -217,9 +236,11 @@ export function SpriteStripRow({
               onSelectFrame(0);
             }
           }}
-          className="relative z-10 block cursor-pointer"
+          className="relative z-10 block max-w-full cursor-pointer"
         />
       </div>
     </section>
   );
 }
+
+export const SpriteStripRow = React.memo(SpriteStripRowInner);

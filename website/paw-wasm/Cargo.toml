@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 [dependencies]
 paw-core = { path = "../../pawcursor-rs/crates/paw-core" }
 paw-render = { path = "../../pawcursor-rs/crates/paw-render" }
+tiny-skia = "0.11"
 
 [profile.release]
 opt-level = 3

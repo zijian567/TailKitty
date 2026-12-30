@@ -25,12 +25,39 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://tailkitty.xmqinghe.com"),
   title: "TailKitty — 给你的鼠标一点喵格 | 纯 Rust 原生桌面宠物",
   description:
-    "TailKitty 是一只住在桌面鼠标旁的纯 Rust 白边贴纸猫（macOS & Windows）。零 WebView，仅 4.46 MB / 18.69 MiB 内存，内置黑猫、橘猫、奶牛猫、16 段程序化骨骼动作与离线 27 Hz 呼噜合成。",
+    "TailKitty 是一只住在桌面鼠标旁的纯 Rust 白边贴纸猫（macOS & Windows）。零浏览器内核，内存仅约 19.6 MB，内置黑猫、橘猫、奶牛猫、15 套配色、16 段程序化动作与离线 27 Hz 呼噜音效。",
+  alternates: {
+    canonical: "/",
+  },
   icons: {
     icon: "/brand/icon.png",
     apple: "/brand/icon.png",
+  },
+  openGraph: {
+    type: "website",
+    url: "https://tailkitty.xmqinghe.com/",
+    siteName: "TailKitty",
+    title: "TailKitty — 给你的鼠标一点喵格 | 纯 Rust 原生桌面宠物",
+    description:
+      "纯 Rust 打造的白边贴纸桌面猫（支持 macOS Universal 4.75 MB & Windows x64 822 KB）。内置黑猫、橘猫、奶牛猫与在线 WebAssembly 互动沙盒。",
+    images: [
+      {
+        url: "/brand/og-cover.png",
+        width: 1200,
+        height: 630,
+        alt: "TailKitty — 纯 Rust 原生跨平台桌面鼠标宠物",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "TailKitty — 给你的鼠标一点喵格 | 纯 Rust 原生桌面宠物",
+    description:
+      "纯 Rust 打造的白边贴纸桌面猫（macOS Universal 4.75 MB & Windows x64 822 KB），支持在线 WebAssembly 沙盒实时试玩。",
+    images: ["/brand/og-cover.png"],
   },
 };
 

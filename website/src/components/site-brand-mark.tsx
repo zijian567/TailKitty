@@ -179,29 +179,43 @@ export function AmberPawIcon({ className = "h-5 w-5" }: { className?: string }) 
   );
 }
 
-/** Rolling terracotta yarn ball SVG for the bottom scroll companion */
-export function TerracottaYarnIcon({ size = 44 }: { size?: number }) {
+/** Rolling warm-amber yarn ball SVG matching the real Playground 3D yarn ball */
+export function AmberYarnIcon({ size = 44 }: { size?: number }) {
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 56 56"
+      viewBox="0 0 64 56"
       fill="none"
       aria-hidden="true"
       className="shrink-0"
     >
-      <circle cx="28" cy="28" r="24" fill="#f6f6f3" />
-      <circle cx="28" cy="28" r="19.5" fill="#d8573d" />
+      {/* Trailing white-bordered yarn tail */}
       <path
-        d="M14 20 C21 15 35 16 44 23 M11 29 C20 24 35 25 46 31 M14 38 C23 34 34 35 42 39"
-        stroke="#f3a58f"
-        strokeWidth="2.3"
+        d="M40 39 C47 43 53 40 60 42"
+        stroke="#f6f6f3"
+        strokeWidth="6.2"
         strokeLinecap="round"
       />
       <path
-        d="M19 12 C23 21 24 35 19 45 M31 10 C35 20 35 34 30 46"
-        stroke="#a63c27"
-        strokeWidth="2"
+        d="M40 39 C47 43 53 40 60 42"
+        stroke="#e9b53a"
+        strokeWidth="2.6"
+        strokeLinecap="round"
+      />
+      {/* Crisp sticker paper halo */}
+      <circle cx="26" cy="28" r="22.5" fill="#f6f6f3" />
+      <circle cx="26" cy="28" r="18.5" fill="#e9b53a" />
+      <path
+        d="M12 20 C19 15 33 16 41 23 M10 29 C18 24 33 25 43 31 M13 37 C21 33 32 34 39 38"
+        stroke="#f8d57e"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M18 12 C22 21 23 34 18 44 M29 10 C33 20 33 34 28 45"
+        stroke="#b57d14"
+        strokeWidth="1.9"
         strokeLinecap="round"
       />
     </svg>
