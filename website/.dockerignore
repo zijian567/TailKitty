@@ -1,0 +1,23 @@
+# Only Next.js website build inputs enter the Docker build context.
+**
+!package.json
+!pnpm-lock.yaml
+!next.config.ts
+!tsconfig.json
+!postcss.config.mjs
+!src/
+!src/**
+!public/
+!public/**
+
+# Exclude local artifacts, secrets, and heavy native installer copies.
+public/downloads/**
+paw-wasm/**
+**/.env*
+**/.npmrc
+**/.git
+**/node_modules
+**/.next
+**/out
+**/*.pem
+**/*.key
