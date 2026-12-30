@@ -230,6 +230,8 @@ export function PlaygroundApp() {
   }, [view]);
 
   // Re-measure live header & bottom dock stage insets whenever entering `play` view
+  // (includes 96px top clearance above paw baseline so pointed ears never clip at y=0,
+  // and 64px side clearance so raised tails never clip at x=0 / x=width).
   React.useEffect(() => {
     if (view !== "play") return;
     const wasm = wasmRef.current;
@@ -240,10 +242,10 @@ export function PlaygroundApp() {
     const dockHeight =
       movesDockRef.current?.getBoundingClientRect().height ?? 126;
     wasm.pg_set_stage_insets(
-      Math.max(68, Math.round(headerBottom + 18)),
-      32,
-      Math.max(124, Math.round(dockHeight + 24)),
-      32,
+      Math.max(118, Math.round(headerBottom + 52)),
+      64,
+      Math.max(132, Math.round(dockHeight + 24)),
+      64,
     );
   }, [view]);
 
@@ -393,10 +395,10 @@ export function PlaygroundApp() {
       const dockHeight =
         movesDockRef.current?.getBoundingClientRect().height ?? 126;
       wasm.pg_set_stage_insets(
-        Math.max(68, Math.round(headerBottom + 18)),
-        32,
-        Math.max(124, Math.round(dockHeight + 24)),
-        32,
+        Math.max(118, Math.round(headerBottom + 52)),
+        64,
+        Math.max(132, Math.round(dockHeight + 24)),
+        64,
       );
     };
 

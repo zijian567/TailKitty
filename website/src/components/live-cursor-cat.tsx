@@ -93,7 +93,7 @@ export function LiveCursorCat({
       const w = window.innerWidth;
       const h = window.innerHeight;
       const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-      wasm.pg_set_stage_insets(56, 36, 24, 36);
+      wasm.pg_set_stage_insets(112, 64, 36, 64);
       wasm.pg_resize(w, h, dpr, performance.now());
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
@@ -196,7 +196,7 @@ export function LiveCursorCat({
         1.0,
         0,
       );
-      wasm.pg_set_stage_insets(56, 36, 24, 36);
+      wasm.pg_set_stage_insets(112, 64, 36, 64);
       const w = window.innerWidth;
       const h = window.innerHeight;
       const dpr = Math.min(window.devicePixelRatio || 1, 1.75);

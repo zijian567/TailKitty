@@ -133,7 +133,7 @@ export function loadPawWasm(): Promise<PawWasmExports> {
   if (wasmPromise) return wasmPromise;
 
   wasmPromise = (async () => {
-    const resp = await fetch("/wasm/paw_wasm.wasm?v=2.0.6");
+    const resp = await fetch("/wasm/paw_wasm.wasm?v=2.0.7");
     if (!resp.ok) {
       wasmPromise = null;
       throw new Error(`Failed to fetch paw_wasm.wasm: HTTP ${resp.status}`);

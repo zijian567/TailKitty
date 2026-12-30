@@ -575,10 +575,10 @@ impl PlaygroundState {
             width: 1440.0,
             height: 900.0,
             dpr: 1.5,
-            inset_top: 84.0,
-            inset_right: 36.0,
-            inset_bottom: 148.0,
-            inset_left: 36.0,
+            inset_top: 124.0,
+            inset_right: 64.0,
+            inset_bottom: 152.0,
+            inset_left: 64.0,
             clock_ms: 200.0,
             show_bones: false,
             pointer_down_pt: None,
@@ -1030,10 +1030,10 @@ pub extern "C" fn pg_init_ambient(width: f64, height: f64, dpr: f64, now_ms: f64
         let max_dpr = if w * h > 1_600_000.0 { 1.5 } else { 2.0 };
         let dpr_c = dpr.clamp(1.0, max_dpr);
 
-        st.inset_top = 56.0;
-        st.inset_right = 36.0;
-        st.inset_bottom = 24.0;
-        st.inset_left = 36.0;
+        st.inset_top = 112.0;
+        st.inset_right = 64.0;
+        st.inset_bottom = 36.0;
+        st.inset_left = 64.0;
 
         let mut preserved_settings = st.ctrl.settings.clone();
         preserved_settings.size = 1.0; // Exact 1.0x native desktop scale (`RENDER_SCALE = 2.32`)!
