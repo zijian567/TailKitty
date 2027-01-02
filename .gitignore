@@ -14,6 +14,12 @@ target/
 # Local packaged bundles & archives
 /dist/
 
+# HyperFrames regenerable intermediate caches & raw renders (source compositions remain tracked)
+/videos/*/.hyperframes/
+/videos/*/assets/
+/videos/*/renders/
+/videos/*/node_modules/
+
 # OS & editor junk
 .DS_Store
 Thumbs.db

@@ -4,7 +4,13 @@
 
 基于 **纯 Rust + 96×96 角色局部 9 部件 SDF + `tiny-skia` CPU 光栅化 + 双端原生透明覆盖窗（macOS AppKit `NSPanel` / Windows Win32 Layered `HWND`）** 构建的跨平台原生桌面鼠标宠物应用（零 WebView、零 `wgpu`、零 `winit`/`tao`、零未公开私有系统 API）。
 
-> **下载安装包（v2.0.0）**：[macOS Universal `.dmg`（4.75 MB）](https://github.com/zijian567/TailKitty/releases/download/v2.0.0/TailKitty-macos-universal.dmg) · [Windows x64 `.zip`（822 KB）](https://github.com/zijian567/TailKitty/releases/download/v2.0.0/TailKitty-windows-x64.zip) · [查看全部 Release 资产与 SHA-256](https://github.com/zijian567/TailKitty/releases/tag/v2.0.0)
+> **下载安装包（v2.0.0）**：[macOS Universal `.dmg`（4.75 MB）](https://github.com/zijian567/TailKitty/releases/download/v2.0.0/TailKitty-macos-universal.dmg) · [Windows x64 `.zip`（822 KB）](https://github.com/zijian567/TailKitty/releases/download/v2.0.0/TailKitty-windows-x64.zip) · [在线官网与互动沙盒](https://tailkitty.xmqinghe.com) · [查看全部 Release 资产与 SHA-256](https://github.com/zijian567/TailKitty/releases/tag/v2.0.0)
+
+## 30 秒产品宣传片
+
+[![TailKitty v2.0 30 秒实机宣传片（点击观看 1080p 有声完整版）](assets/screenshots/tailkitty-promo.gif)](https://tailkitty.xmqinghe.com/#scene-video)
+
+> **1080p 有声高清版**（内嵌 `paw-audio` 离线实时合成三色音高猫叫、`27 Hz` 呼噜与原声配乐）：[前往官网剧场在线播放](https://tailkitty.xmqinghe.com/#scene-video) · [GitHub Release MP4 直链](https://github.com/zijian567/TailKitty/releases/download/v2.0.0/tailkitty-promo.mp4)
 
 ## 官网与互动沙盒预览
 

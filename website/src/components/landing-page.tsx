@@ -8,6 +8,7 @@ import {
   Download,
   Globe,
   Menu,
+  Pause,
   Play,
   Terminal,
   Volume2,
@@ -176,8 +177,11 @@ export function LandingPage() {
   );
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
   const [reducedMotion, setReducedMotion] = React.useState<boolean>(false);
+  const [promoMuted, setPromoMuted] = React.useState<boolean>(true);
+  const [promoPlaying, setPromoPlaying] = React.useState<boolean>(true);
 
   const installDialogRef = React.useRef<HTMLDialogElement | null>(null);
+  const promoVideoRef = React.useRef<HTMLVideoElement | null>(null);
 
   // Same-origin `/downloads/<filename>` serves straight from domestic container disk
   // (with automatic Next.js fallback to GitHub Releases if offline-built).
@@ -189,10 +193,41 @@ export function LandingPage() {
   React.useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     setReducedMotion(mq.matches);
-    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    if (mq.matches) {
+      promoVideoRef.current?.pause();
+      setPromoPlaying(false);
+    }
+    const onChange = (e: MediaQueryListEvent) => {
+      setReducedMotion(e.matches);
+      if (e.matches) {
+        promoVideoRef.current?.pause();
+        setPromoPlaying(false);
+      }
+    };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
+
+  const togglePromoSound = () => {
+    const vid = promoVideoRef.current;
+    if (!vid) return;
+    const nextMuted = !promoMuted;
+    vid.muted = nextMuted;
+    setPromoMuted(nextMuted);
+    if (!nextMuted && vid.paused) {
+      void vid.play().catch(() => {});
+    }
+  };
+
+  const togglePromoPlay = () => {
+    const vid = promoVideoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
+      void vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+  };
 
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -329,6 +364,11 @@ export function LandingPage() {
             <span>{zh ? "EN" : "中文"}</span>
           </button>
 
+          <a href="#scene-video" className="pill-nav hidden xl:inline-flex">
+            <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            <span>{zh ? "宣传短片" : "30s Film"}</span>
+          </a>
+
           <a href="#scene-cats" className="pill-nav relative">
             <span>{zh ? "三只猫" : "3 Cats"}</span>
             <span className="absolute -top-2 -right-2 rotate-[8deg] rounded-[10px] bg-[#e9b53a] px-2 text-[12px] font-bold leading-[20px] text-[#050505]">
@@ -403,6 +443,13 @@ export function LandingPage() {
       {mobileMenuOpen && (
         <div className="edge-pad pb-4 md:hidden">
           <div className="flex flex-wrap gap-2 rounded-[22px] bg-[#f6f6f3] p-3">
+            <a
+              href="#scene-video"
+              onClick={() => setMobileMenuOpen(false)}
+              className="pill-nav bg-[#eaeaea]"
+            >
+              {zh ? "30 秒宣传片" : "30s Promo Film"}
+            </a>
             <a
               href="#scene-cats"
               onClick={() => setMobileMenuOpen(false)}
@@ -754,12 +801,159 @@ export function LandingPage() {
           {/* Compact Scroll Cue seated cleanly with matching warm-amber yarn ball */}
           <div className="mt-4 flex justify-center lg:mt-3">
             <a
-              href="#scene-moves"
+              href="#scene-video"
               className="inline-flex min-h-[40px] items-center gap-2 rounded-full border-2 border-[#050505]/85 bg-[#f6f6f3] px-4 py-1 text-[12px] font-bold tracking-[0.03em] text-[#050505] transition-transform hover:translate-y-0.5"
             >
               <AmberYarnIcon size={22} />
-              <span>{zh ? "向下浏览更多特性 ↓" : "EXPLORE FEATURES ↓"}</span>
+              <span>
+                {zh ? "观看 30 秒实机宣传片 ↓" : "WATCH 30S PROMO FILM ↓"}
+              </span>
             </a>
+          </div>
+        </section>
+
+        {/* 30-SECOND OFFICIAL PROMO VIDEO THEATER (`#scene-video`) */}
+        <section
+          id="scene-video"
+          className="edge-pad scroll-mt-6 border-t-2 border-[#d4d4d1] py-14 lg:py-20"
+        >
+          <div className="mx-auto max-w-[1160px]">
+            <div className="mx-auto max-w-[760px] text-center">
+              <span className="inline-flex items-center gap-2 rounded-full bg-[#f6f6f3] px-3.5 py-1 text-[12px] font-bold text-[#050505] ring-1 ring-[#d4d4d1]">
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 rounded-full bg-[#e9b53a]"
+                />
+                {zh
+                  ? "TailKitty 2.0 · 30 秒实机宣传短片"
+                  : "TailKitty 2.0 · 30s Official Promo"}
+              </span>
+              <h2 className="scene-h2 mt-3 text-[#050505]">
+                {zh ? (
+                  <>
+                    30 秒看懂这只
+                    <br className="sm:hidden" />
+                    纯 Rust 桌面猫
+                  </>
+                ) : (
+                  "Meet your pure-Rust cursor cat in 30 seconds"
+                )}
+              </h2>
+              <p className="mt-3 text-[15px] leading-[1.55] text-[#4c4c4a] sm:text-[17px]">
+                {zh
+                  ? "从点击唤醒喵叫、拍击 3D 毛线球、15 套毛色声线，到 2.5D 程序化骨骼与 19.6 MB 超轻常驻，一镜到底。"
+                  : "From click-triggered meows, 3D yarn physics, and 15 coat voices to 2.5D procedural bones and a 19.6 MB native footprint."}
+              </p>
+            </div>
+
+            <div className="shot-frame mt-7 overflow-hidden p-2.5 sm:mt-8 sm:p-4">
+              {/* Tactile Window Toolbar (keeps 100% of the 16:9 video canvas unobstructed on mobile & desktop!) */}
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1.5 sm:mb-3 sm:px-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="flex items-center gap-1.5"
+                  >
+                    <i className="block h-3 w-3 rounded-full bg-[#ff5f57]" />
+                    <i className="block h-3 w-3 rounded-full bg-[#febc2e]" />
+                    <i className="block h-3 w-3 rounded-full bg-[#28c840]" />
+                  </span>
+                  <span className="type-mono ml-1 text-[12px] font-bold text-[#050505] sm:text-[13px]">
+                    tailkitty-promo.mp4
+                  </span>
+                  <span className="type-mono hidden rounded-full bg-[#eaeaea] px-2.5 py-0.5 text-[11px] font-semibold text-[#4c4c4a] sm:inline-block">
+                    1080p · 30fps
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <button
+                    type="button"
+                    onClick={togglePromoPlay}
+                    aria-label={
+                      promoPlaying
+                        ? zh
+                          ? "暂停宣传片"
+                          : "Pause promo video"
+                        : zh
+                          ? "播放宣传片"
+                          : "Play promo video"
+                    }
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#eaeaea] px-3.5 text-[12px] font-bold text-[#050505] transition-colors hover:bg-[#dcdcd9] cursor-pointer sm:text-[13px]"
+                  >
+                    {promoPlaying ? (
+                      <>
+                        <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{zh ? "暂停" : "Pause"}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play
+                          className="h-3.5 w-3.5 fill-current"
+                          aria-hidden="true"
+                        />
+                        <span>{zh ? "播放" : "Play"}</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={togglePromoSound}
+                    aria-pressed={!promoMuted}
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-bold transition-colors cursor-pointer sm:px-4 sm:text-[13px] ${
+                      promoMuted
+                        ? "bg-[#e9b53a] text-[#050505] hover:bg-[#dfa92c]"
+                        : "bg-[#050505] text-[#f6f6f3] hover:bg-[#242423]"
+                    }`}
+                  >
+                    {promoMuted ? (
+                      <>
+                        <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {zh ? "开启原装猫叫与配乐" : "Unmute cat SFX & music"}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {zh ? "原装音轨播放中" : "Sound on"}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <video
+                ref={promoVideoRef}
+                src="/media/tailkitty-promo.mp4"
+                poster="/media/tailkitty-promo-poster.png"
+                autoPlay={!reducedMotion}
+                loop
+                muted={promoMuted}
+                playsInline
+                controls={!promoMuted}
+                preload="metadata"
+                onPlay={() => setPromoPlaying(true)}
+                onPause={() => setPromoPlaying(false)}
+                onVolumeChange={(e) => setPromoMuted(e.currentTarget.muted)}
+                onClick={() => {
+                  if (promoMuted) {
+                    togglePromoSound();
+                  } else {
+                    togglePromoPlay();
+                  }
+                }}
+                aria-label={
+                  zh
+                    ? "TailKitty v2.0 30 秒实机产品宣传片"
+                    : "TailKitty v2.0 30-second product promo video"
+                }
+                className="block aspect-video w-full cursor-pointer rounded-[18px] border-2 border-[#d4d4d1] bg-[#eaeaea] object-cover sm:rounded-[20px]"
+              />
+            </div>
           </div>
         </section>
 

@@ -82,7 +82,7 @@ export function LiveCursorCat({
       if (!(target instanceof Element)) return false;
       return Boolean(
         target.closest(
-          "button, a, input, select, textarea, dialog, [role='slider'], [role='switch']",
+          "button, a, input, select, textarea, dialog, video, [role='slider'], [role='switch']",
         ),
       );
     };

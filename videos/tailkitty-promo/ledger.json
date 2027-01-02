@@ -1,0 +1,34 @@
+{
+  "fps": 30,
+  "seams": [
+    {
+      "id": "s1-hook→s2-reactions",
+      "cut": 5.6,
+      "technique": "cut-the-curve LEFT",
+      "exit": { "selector": "#wrap-s1", "axis": "x", "dir": -1 },
+      "entry": { "selector": "#wrap-s2", "axis": "x", "dir": -1 }
+    },
+    {
+      "id": "s2-reactions→s3-species",
+      "cut": 12.2,
+      "technique": "cut-the-curve LEFT",
+      "exit": { "selector": "#wrap-s2", "axis": "x", "dir": -1 },
+      "entry": { "selector": "#wrap-s3", "axis": "x", "dir": -1 }
+    },
+    {
+      "id": "s3-species→s4-rust",
+      "cut": 18.4,
+      "technique": "cut-the-curve LEFT",
+      "exit": { "selector": "#wrap-s3", "axis": "x", "dir": -1 },
+      "entry": { "selector": "#wrap-s4", "axis": "x", "dir": -1 }
+    },
+    {
+      "id": "s4-rust→s5-finale",
+      "cut": 24.4,
+      "technique": "inverse zoom-through",
+      "blur": 18,
+      "exit": { "selector": "#wrap-s4", "axis": "z", "dir": -1 },
+      "entry": { "selector": "#wrap-s5", "axis": "z", "dir": -1, "scanRoot": "#wrap-s5" }
+    }
+  ]
+}

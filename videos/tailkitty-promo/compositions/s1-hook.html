@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+        #root {
+          position: absolute;
+          inset: 0;
+          width: 1920px;
+          height: 1080px;
+          overflow: hidden;
+          font-family: "SF Pro Display", "PingFang SC", "Hiragino Sans GB", -apple-system, sans-serif;
+          color: #050505;
+        }
+        .s1-shell {
+          position: relative;
+          width: 1920px;
+          height: 1080px;
+          padding: 76px 116px 84px;
+          display: grid;
+          grid-template-columns: 920px 1fr;
+          grid-template-rows: 68px 1fr;
+          column-gap: 56px;
+          box-sizing: border-box;
+        }
+        .s1-topbar {
+          grid-column: 1 / -1;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+        }
+        .s1-brand {
+          display: inline-flex;
+          align-items: center;
+          gap: 16px;
+          background: #f6f6f3;
+          border: 3px solid #d0d0cc;
+          border-radius: 999px;
+          padding: 10px 26px 10px 14px;
+          box-shadow: 0 8px 24px rgba(5, 5, 5, 0.06);
+        }
+        .s1-logo-dot {
+          width: 44px;
+          height: 44px;
+          border-radius: 50%;
+          background: #050505;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+        }
+        .s1-eye {
+          width: 11px;
+          height: 11px;
+          border-radius: 50%;
+          border: 3px solid #e9b53a;
+          background: #050505;
+          box-sizing: border-box;
+        }
+        .s1-brand-name {
+          font-size: 28px;
+          font-weight: 900;
+          letter-spacing: -0.02em;
+          color: #050505;
+        }
+        .s1-pills {
+          display: flex;
+          align-items: center;
+          gap: 14px;
+        }
+        .s1-pill {
+          height: 50px;
+          padding: 0 24px;
+          border-radius: 999px;
+          background: #f6f6f3;
+          border: 2.5px solid #d0d0cc;
+          display: inline-flex;
+          align-items: center;
+          gap: 10px;
+          font-size: 21px;
+          font-weight: 800;
+          color: #050505;
+        }
+        .s1-pill-amber {
+          background: #e9b53a;
+          border-color: #050505;
+        }
+        .s1-live-dot {
+          width: 12px;
+          height: 12px;
+          border-radius: 50%;
+          background: #e9b53a;
+          border: 2px solid #050505;
+        }
+        .s1-left {
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          gap: 28px;
+          padding-top: 12px;
+        }
+        .s1-kicker {
+          display: inline-flex;
+          align-self: flex-start;
+          align-items: center;
+          gap: 12px;
+          background: #050505;
+          color: #f6f6f3;
+          padding: 10px 24px;
+          border-radius: 999px;
+          font-family: "SF Mono", "Menlo", monospace;
+          font-size: 21px;
+          font-weight: 700;
+          letter-spacing: 0.02em;
+        }
+        .s1-kicker-accent {
+          color: #e9b53a;
+        }
+        .s1-headline {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .s1-line {
+          display: block;
+          font-size: 112px;
+          font-weight: 900;
+          line-height: 1.04;
+          letter-spacing: -0.035em;
+          color: #050505;
+        }
+        .s1-line-highlight {
+          display: inline-block;
+          background: #e9b53a;
+          padding: 2px 26px 8px;
+          border-radius: 26px;
+          border: 3.5px solid #050505;
+          box-shadow: 0 10px 0 #050505;
+        }
+        .s1-lead {
+          max-width: 820px;
+          font-size: 34px;
+          font-weight: 700;
+          line-height: 1.42;
+          color: #3a3a37;
+        }
+        .s1-badges {
+          display: flex;
+          align-items: center;
+          gap: 16px;
+          margin-top: 6px;
+        }
+        .s1-spec {
+          background: #f6f6f3;
+          border: 2.5px solid #d0d0cc;
+          border-radius: 20px;
+          padding: 16px 24px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .s1-spec-val {
+          font-family: "SF Mono", "Menlo", monospace;
+          font-size: 30px;
+          font-weight: 900;
+          color: #050505;
+        }
+        .s1-spec-lbl {
+          font-size: 28px;
+          font-weight: 700;
+          color: #434340;
+        }
+        .s1-right {
+          position: relative;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .s1-stage-card {
+          position: relative;
+          width: 720px;
+          height: 680px;
+          background: #f6f6f3;
+          border: 4px solid #050505;
+          border-radius: 44px;
+          box-shadow: 0 24px 60px rgba(5, 5, 5, 0.12);
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+        }
+        .s1-tape {
+          position: absolute;
+          top: -22px;
+          right: 44px;
+          background: #e9b53a;
+          border: 3px solid #050505;
+          padding: 10px 28px;
+          border-radius: 14px;
+          font-size: 22px;
+          font-weight: 900;
+          color: #050505;
+          box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+        }
+        .s1-mat {
+          position: absolute;
+          bottom: 138px;
+          width: 500px;
+          height: 164px;
+          border-radius: 50%;
+          background: #e9b53a;
+          border: 3.5px solid #050505;
+        }
+        .s1-ripple {
+          position: absolute;
+          bottom: 196px;
+          width: 140px;
+          height: 140px;
+          border-radius: 50%;
+          border: 5px solid #050505;
+          background: rgba(233, 181, 58, 0.35);
+          pointer-events: none;
+        }
+        .s1-cat-slot {
+          position: relative;
+          width: 442px;
+          height: 374px;
+          margin-top: -36px;
+          z-index: 5;
+        }
+        .s1-sprite {
+          position: absolute;
+          inset: 0;
+          width: 442px;
+          height: 374px;
+          background-repeat: no-repeat;
+        }
+        #s1-cat-idle {
+          background-image: url("assets/sprites/black-idle.png");
+          background-size: 1600% 100%;
+        }
+        #s1-cat-meow {
+          background-image: url("assets/sprites/black-meow.png");
+          background-size: 2000% 100%;
+        }
+        .s1-caption-pill {
+          position: absolute;
+          bottom: 40px;
+          background: #eaeaea;
+          border: 2.5px solid #d0d0cc;
+          border-radius: 999px;
+          padding: 12px 30px;
+          font-size: 28px;
+          font-weight: 800;
+          color: #050505;
+          display: flex;
+          align-items: center;
+          gap: 12px;
+        }
+        .s1-cursor {
+          position: absolute;
+          left: 1380px;
+          top: 900px;
+          width: 134px;
+          height: 134px;
+          z-index: 30;
+          pointer-events: none;
+          filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.28));
+        }
+      </style>
+
+      <div id="root" data-composition-id="s1-hook" data-width="1920" data-height="1080">
+        <div class="s1-shell">
+          <header class="s1-topbar" id="s1-topbar" data-layout-ignore>
+            <div class="s1-brand">
+              <span class="s1-logo-dot">
+                <span class="s1-eye"></span>
+                <span class="s1-eye"></span>
+              </span>
+              <span class="s1-brand-name">TailKitty 2.0</span>
+            </div>
+            <div class="s1-pills">
+              <span class="s1-pill"><span class="s1-live-dot"></span>100% 鼠标穿透 · 零抢焦点</span>
+              <span class="s1-pill">macOS &amp; Windows</span>
+              <span class="s1-pill s1-pill-amber">MIT 免费开源</span>
+            </div>
+          </header>
+
+          <div class="s1-left">
+            <div class="s1-kicker" id="s1-kicker" data-layout-ignore>
+              <span class="s1-kicker-accent">PURE RUST</span>
+              <span>· DESKTOP CURSOR PET</span>
+            </div>
+            <div class="s1-headline">
+              <span class="s1-line" id="s1-h1-a">给你的鼠标</span>
+              <span class="s1-line" id="s1-h1-b">
+                <span class="s1-line-highlight">一点喵格</span>
+              </span>
+            </div>
+            <p class="s1-lead" id="s1-lead">
+              纯 Rust 桌面白边贴纸猫 — 追鼠、拍爪、翻滚、离线发声。
+            </p>
+            <div class="s1-badges" id="s1-badges">
+              <div class="s1-spec">
+                <span class="s1-spec-val">19.6 MB</span>
+                <span class="s1-spec-lbl">超轻常驻内存</span>
+              </div>
+              <div class="s1-spec">
+                <span class="s1-spec-val">0.36 ms</span>
+                <span class="s1-spec-lbl">单帧矢量光栅</span>
+              </div>
+              <div class="s1-spec">
+                <span class="s1-spec-val">100% 离线</span>
+                <span class="s1-spec-lbl">实时合成猫叫呼噜</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="s1-right">
+            <div class="s1-stage-card" id="s1-card">
+              <div class="s1-tape" id="s1-tape" data-layout-ignore>TailKitty 2.0 纯 Rust!</div>
+              <div class="s1-mat" id="s1-mat"></div>
+              <div class="s1-ripple" id="s1-ripple"></div>
+              <div class="s1-cat-slot" id="s1-cat-wrap">
+                <div class="s1-sprite" id="s1-cat-idle"></div>
+                <div class="s1-sprite" id="s1-cat-meow"></div>
+              </div>
+              <div class="s1-caption-pill" id="s1-status">
+                <span class="s1-live-dot"></span>
+                <span id="s1-status-txt">黑猫 · 待机自然眨眼 · 点击唤醒喵叫</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Oversized 7cqw macOS Pointer -->
+        <svg class="s1-cursor" id="s1-cursor" viewBox="0 0 32 32" fill="none" aria-hidden="true" data-layout-ignore>
+          <path
+            d="M6.5 3.5L25.5 17.8L16.4 19.2L20.8 28.2L16.5 30.2L12.1 21.1L6.5 26.2V3.5Z"
+            fill="#050505"
+            stroke="#ffffff"
+            stroke-width="2.4"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </div>
+
+      <script>
+        const tl = gsap.timeline({ paused: true });
+
+        // Base initial states (no CSS transform conflicts)
+        gsap.set("#s1-tape", { rotation: 6 });
+        gsap.set("#s1-cat-meow", { autoAlpha: 0, backgroundPositionX: "0%" });
+        gsap.set("#s1-cat-idle", { autoAlpha: 1, backgroundPositionX: "0%" });
+        gsap.set("#s1-ripple", { autoAlpha: 0, scale: 0.35 });
+
+        // Continuous idle sprite loop until click at 1.85s, then resumes at 3.15s
+        tl.fromTo(
+          "#s1-cat-idle",
+          { backgroundPositionX: "0%" },
+          { backgroundPositionX: "100%", duration: 0.92, ease: "steps(15)", repeat: 1 },
+          0,
+        );
+
+        // Waterfall Entry (§6): sharp staggered upward snap
+        tl.fromTo("#s1-topbar", { y: -36, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: 0.32, ease: "power4.out" }, 0.04);
+        tl.fromTo("#s1-kicker", { y: 44, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: 0.22, ease: "power4.out" }, 0.10);
+        tl.fromTo("#s1-h1-a", { y: 68, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: 0.24, ease: "power4.out" }, 0.18);
+        tl.fromTo("#s1-h1-b", { y: 76, autoAlpha: 0, scale: 0.92 }, { y: 0, autoAlpha: 1, scale: 1, duration: 0.28, ease: "back.out(1.5)" }, 0.28);
+        tl.fromTo("#s1-lead", { y: 40, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: 0.32, ease: "power3.out" }, 0.40);
+        tl.fromTo("#s1-badges .s1-spec", { y: 36, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: 0.28, stagger: 0.07, ease: "power3.out" }, 0.52);
+
+        // Stage card entrance
+        tl.fromTo("#s1-card", { y: 56, scale: 0.94, autoAlpha: 0 }, { y: 0, scale: 1, autoAlpha: 1, duration: 0.42, ease: "power4.out" }, 0.16);
+
+        // Oversized macOS cursor physical entry from off-screen bottom (y: +340 -> 0 -> lands on cat)
+        tl.fromTo(
+          "#s1-cursor",
+          { x: 140, y: 320 },
+          { x: 42, y: -235, duration: 0.86, ease: "power3.out", immediateRender: false },
+          0.88,
+        );
+
+        // Click tap @ 1.85s — same-frame ignites Black Cat MEOW! comic bubble + ripple
+        tl.to("#s1-cursor", { scale: 0.82, duration: 0.09, ease: "power2.in", transformOrigin: "21% 14%" }, 1.85);
+        tl.to("#s1-cursor", { scale: 1.0, duration: 0.20, ease: "power2.out", transformOrigin: "21% 14%" }, 1.94);
+
+        tl.fromTo(
+          "#s1-ripple",
+          { autoAlpha: 0.95, scale: 0.4 },
+          { autoAlpha: 0, scale: 2.35, duration: 0.55, ease: "power3.out", immediateRender: false },
+          1.85,
+        );
+        tl.to("#s1-cat-wrap", { y: -16, scale: 1.05, duration: 0.14, ease: "power2.out" }, 1.85);
+        tl.to("#s1-cat-wrap", { y: 0, scale: 1.0, duration: 0.24, ease: "back.out(1.6)" }, 1.99);
+
+        // Swap idle -> 20-frame MEOW comic bubble animation!
+        tl.set("#s1-cat-idle", { autoAlpha: 0 }, 1.85);
+        tl.set("#s1-cat-meow", { autoAlpha: 1, backgroundPositionX: "0%" }, 1.85);
+        tl.fromTo(
+          "#s1-cat-meow",
+          { backgroundPositionX: "0%" },
+          { backgroundPositionX: "100%", duration: 1.25, ease: "steps(19)", immediateRender: false },
+          1.85,
+        );
+
+        // Cursor drifts politely to clean right margin beside mat (zero overlap on bottom caption pill!)
+        tl.to("#s1-cursor", { x: 255, y: -255, duration: 0.65, ease: "power2.out" }, 2.15);
+
+        // Return to living idle after meow completes @ 3.15s
+        tl.set("#s1-cat-meow", { autoAlpha: 0 }, 3.15);
+        tl.set("#s1-cat-idle", { autoAlpha: 1, backgroundPositionX: "0%" }, 3.15);
+        tl.fromTo(
+          "#s1-cat-idle",
+          { backgroundPositionX: "0%" },
+          { backgroundPositionX: "100%", duration: 1.1, ease: "steps(15)", repeat: 1, immediateRender: false },
+          3.15,
+        );
+
+        // Outgoing cursor carrier sweep leftward before 5.6s cut
+        tl.to("#s1-cursor", { x: -420, y: -180, duration: 0.42, ease: "power3.in" }, 5.14);
+
+        window.__timelines["s1-hook"] = tl;
+      </script>
+    </template>
+  </body>
+</html>

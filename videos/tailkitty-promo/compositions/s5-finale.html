@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+        #root {
+          position: absolute;
+          inset: 0;
+          width: 1920px;
+          height: 1080px;
+          overflow: hidden;
+          font-family: "SF Pro Display", "PingFang SC", "Hiragino Sans GB", -apple-system, sans-serif;
+          color: #050505;
+        }
+        .s5-shell {
+          width: 1920px;
+          height: 1080px;
+          padding: 72px 116px;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: space-between;
+          box-sizing: border-box;
+        }
+        .s5-header {
+          text-align: center;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 14px;
+        }
+        .s5-pill-top {
+          background: #050505;
+          color: #e9b53a;
+          font-family: "SF Mono", "Menlo", monospace;
+          font-size: 21px;
+          font-weight: 800;
+          padding: 8px 26px;
+          border-radius: 999px;
+        }
+        .s5-h1 {
+          font-size: 82px;
+          font-weight: 900;
+          letter-spacing: -0.03em;
+          line-height: 1.06;
+          color: #050505;
+        }
+        .s5-stage-row {
+          width: 100%;
+          display: grid;
+          grid-template-columns: 380px 1fr 380px;
+          align-items: center;
+          gap: 28px;
+        }
+        .s5-side-cat {
+          position: relative;
+          height: 380px;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: flex-end;
+        }
+        .s5-side-mat {
+          position: absolute;
+          bottom: 24px;
+          width: 300px;
+          height: 92px;
+          border-radius: 50%;
+          background: #dcdcd8;
+          border: 3px solid #050505;
+        }
+        .s5-side-mat-amber {
+          background: #e9b53a;
+        }
+        .s5-cat-sp {
+          position: relative;
+          z-index: 4;
+          width: 350px;
+          height: 296px;
+          margin-bottom: 34px;
+          background-repeat: no-repeat;
+        }
+        #s5-cat-black {
+          background-image: url("assets/sprites/black-idle.png");
+          background-size: 1600% 100%;
+        }
+        #s5-cat-cow-idle {
+          position: absolute;
+          bottom: 34px;
+          width: 350px;
+          height: 296px;
+          background-image: url("assets/sprites/cow-idle.png");
+          background-size: 1600% 100%;
+          background-repeat: no-repeat;
+          z-index: 4;
+        }
+        #s5-cat-cow-meow {
+          position: absolute;
+          bottom: 34px;
+          width: 350px;
+          height: 296px;
+          background-image: url("assets/sprites/cow-meow.png");
+          background-size: 2000% 100%;
+          background-repeat: no-repeat;
+          z-index: 5;
+        }
+
+        /* Center Signature Download Card */
+        .s5-card {
+          position: relative;
+          background: #f6f6f3;
+          border: 4px solid #050505;
+          border-radius: 42px;
+          padding: 42px 52px;
+          display: flex;
+          flex-direction: column;
+          gap: 24px;
+          box-shadow: 0 24px 64px rgba(5, 5, 5, 0.12);
+        }
+        .s5-tape {
+          position: absolute;
+          top: -22px;
+          right: 46px;
+          background: #e9b53a;
+          border: 3px solid #050505;
+          padding: 8px 26px;
+          border-radius: 14px;
+          font-size: 21px;
+          font-weight: 900;
+          color: #050505;
+        }
+        .s5-price-row {
+          display: flex;
+          align-items: flex-end;
+          justify-content: space-between;
+          gap: 20px;
+        }
+        .s5-free {
+          font-size: 76px;
+          font-weight: 900;
+          line-height: 0.95;
+          letter-spacing: -0.04em;
+          color: #050505;
+        }
+        .s5-meta {
+          font-size: 28px;
+          font-weight: 700;
+          line-height: 1.38;
+          color: #434340;
+          text-align: right;
+        }
+        .s5-platforms {
+          display: grid;
+          grid-template-columns: repeat(2, 1fr);
+          gap: 16px;
+        }
+        .s5-os-btn {
+          height: 68px;
+          border-radius: 999px;
+          background: #050505;
+          color: #f6f6f3;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 12px;
+          font-size: 28px;
+          font-weight: 800;
+        }
+        .s5-cta-amber {
+          height: 78px;
+          border-radius: 999px;
+          background: #e9b53a;
+          border: 3.5px solid #050505;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 30px;
+          font-weight: 900;
+          color: #050505;
+          box-shadow: 0 8px 0 #050505;
+        }
+        .s5-footer-urls {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 28px;
+          font-family: "SF Mono", "Menlo", monospace;
+          font-size: 28px;
+          font-weight: 800;
+          color: #050505;
+        }
+        .s5-url-pill {
+          background: #f6f6f3;
+          border: 2.5px solid #d0d0cc;
+          padding: 12px 28px;
+          border-radius: 999px;
+        }
+        .s5-cursor {
+          position: absolute;
+          left: 960px;
+          top: 700px;
+          width: 132px;
+          height: 132px;
+          z-index: 40;
+          pointer-events: none;
+          filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.28));
+        }
+      </style>
+
+      <div id="root" data-composition-id="s5-finale" data-width="1920" data-height="1080">
+        <!-- Arrives composed at t=0 so inverse-zoom Z-sign rule passes cleanly -->
+        <div class="s5-shell">
+          <div class="s5-header">
+            <span class="s5-pill-top" data-layout-ignore>FREE &amp; MIT OPEN SOURCE · ZERO TELEMETRY</span>
+            <h1 class="s5-h1">现在就在桌面上领养一只吧</h1>
+          </div>
+
+          <div class="s5-stage-row">
+            <div class="s5-side-cat">
+              <div class="s5-side-mat"></div>
+              <div class="s5-cat-sp" id="s5-cat-black"></div>
+            </div>
+
+            <div class="s5-card" id="s5-card">
+              <div class="s5-tape" id="s5-tape" data-layout-ignore>TailKitty 2.0 纯 Rust!</div>
+              <div class="s5-price-row">
+                <span class="s5-free">免费开源</span>
+                <span class="s5-meta">纯离线零打扰 · 360 Hz 高刷</span>
+              </div>
+              <div class="s5-platforms">
+                <div class="s5-os-btn">macOS 通用包 · 4.75 MB</div>
+                <div class="s5-os-btn">Windows x64 · 822 KB</div>
+              </div>
+              <div class="s5-cta-amber" id="s5-cta">
+                立即下载 &amp; 在线试玩 · tailkitty.xmqinghe.com
+              </div>
+            </div>
+
+            <div class="s5-side-cat">
+              <div class="s5-side-mat s5-side-mat-amber"></div>
+              <div id="s5-cat-cow-idle"></div>
+              <div id="s5-cat-cow-meow"></div>
+            </div>
+          </div>
+
+          <div class="s5-footer-urls">
+            <span class="s5-url-pill">https://tailkitty.xmqinghe.com</span>
+            <span class="s5-url-pill">github.com/zijian567/TailKitty</span>
+          </div>
+        </div>
+
+        <svg class="s5-cursor" id="s5-cursor" viewBox="0 0 32 32" fill="none" aria-hidden="true" data-layout-ignore>
+          <path
+            d="M6.5 3.5L25.5 17.8L16.4 19.2L20.8 28.2L16.5 30.2L12.1 21.1L6.5 26.2V3.5Z"
+            fill="#050505"
+            stroke="#ffffff"
+            stroke-width="2.4"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </div>
+
+      <script>
+        const tl = gsap.timeline({ paused: true });
+
+        // Composed at rest for 0.0..0.55s while master inverse-zoom-through (1.25 -> 1.0) lands!
+        gsap.set("#s5-tape", { rotation: 5 });
+        gsap.set("#s5-cat-cow-meow", { autoAlpha: 0, backgroundPositionX: "0%" });
+        gsap.set("#s5-cursor", { y: 460 });
+
+        tl.fromTo(
+          "#s5-cat-black",
+          { backgroundPositionX: "0%" },
+          { backgroundPositionX: "100%", duration: 1.05, ease: "steps(15)", repeat: 4 },
+          0,
+        );
+        tl.fromTo(
+          "#s5-cat-cow-idle",
+          { backgroundPositionX: "0%" },
+          { backgroundPositionX: "100%", duration: 1.05, ease: "steps(15)", repeat: 4 },
+          0,
+        );
+
+        // After 0.5s Z-seam settles, oversized cursor glides in from off-screen bottom @ 0.72s -> tip lands right on golden CTA @ 1.70s
+        tl.fromTo(
+          "#s5-cursor",
+          { x: 180, y: 460 },
+          { x: 24, y: -62, duration: 0.85, ease: "power3.out", immediateRender: false },
+          0.72,
+        );
+
+        tl.to("#s5-cursor", { scale: 0.82, duration: 0.09, ease: "power2.in", transformOrigin: "21% 14%" }, 1.70);
+        tl.to("#s5-cursor", { scale: 1.0, duration: 0.20, ease: "power2.out", transformOrigin: "21% 14%" }, 1.79);
+
+        // Golden CTA button tactile press + Cow Cat celebratory MEOW bubble!
+        tl.to("#s5-cta", { y: 5, backgroundColor: "#dfa92c", duration: 0.09, ease: "power2.in" }, 1.70);
+        tl.to("#s5-cta", { y: 0, backgroundColor: "#e9b53a", duration: 0.22, ease: "back.out(1.7)" }, 1.79);
+
+        tl.set("#s5-cat-cow-idle", { autoAlpha: 0 }, 1.72);
+        tl.set("#s5-cat-cow-meow", { autoAlpha: 1, backgroundPositionX: "0%" }, 1.72);
+        tl.fromTo(
+          "#s5-cat-cow-meow",
+          { backgroundPositionX: "0%" },
+          { backgroundPositionX: "100%", duration: 1.25, ease: "steps(19)", immediateRender: false },
+          1.72,
+        );
+        tl.set("#s5-cat-cow-meow", { autoAlpha: 0 }, 3.05);
+        tl.set("#s5-cat-cow-idle", { autoAlpha: 1 }, 3.05);
+
+        // Cursor glides off-screen right cleanly (`power2.in`) leaving the composed hero end card
+        tl.to("#s5-cursor", { x: 1080, y: 120, duration: 0.72, ease: "power2.in" }, 2.65);
+
+        window.__timelines["s5-finale"] = tl;
+      </script>
+    </template>
+  </body>
+</html>

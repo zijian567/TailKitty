@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN" data-resolution="landscape">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>TailKitty v2.0 — 纯 Rust 桌面鼠标宠物宣传片</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      :root {
+        --canvas: #eaeaea;
+        --canvas-deep: #dcdcd8;
+        --paper: #f6f6f3;
+        --ink: #050505;
+        --amber: #e9b53a;
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #eaeaea;
+      }
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #eaeaea;
+      }
+      #stage-bg {
+        position: absolute;
+        inset: 0;
+        width: 1920px;
+        height: 1080px;
+        background-color: #eaeaea;
+        background-image: radial-gradient(rgba(5, 5, 5, 0.11) 1.6px, transparent 1.6px);
+        background-size: 36px 36px;
+        overflow: hidden;
+        pointer-events: none;
+      }
+      .scene-wrap {
+        position: absolute;
+        inset: 0;
+        width: 1920px;
+        height: 1080px;
+      }
+      .clip {
+        position: absolute;
+        inset: 0;
+        width: 1920px;
+        height: 1080px;
+      }
+      .ambient-glow-a {
+        position: absolute;
+        right: -120px;
+        top: -140px;
+        width: 780px;
+        height: 780px;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(233, 181, 58, 0.24) 0%, rgba(233, 181, 58, 0) 70%);
+      }
+      .ambient-glow-b {
+        position: absolute;
+        left: -140px;
+        bottom: -180px;
+        width: 820px;
+        height: 820px;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(233, 181, 58, 0.18) 0%, rgba(233, 181, 58, 0) 70%);
+      }
+      .preload-hidden {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Eagerly decode all baked 2x sprite sheets before Frame 0 capture -->
+    <div class="preload-hidden" aria-hidden="true">
+      <img src="assets/sprites/black-idle.png" alt="" />
+      <img src="assets/sprites/black-meow.png" alt="" />
+      <img src="assets/sprites/orange-left-paw.png" alt="" />
+      <img src="assets/sprites/black-roll.png" alt="" />
+      <img src="assets/sprites/cow-both-paws.png" alt="" />
+      <img src="assets/sprites/cow-purr.png" alt="" />
+      <img src="assets/sprites/black-walk.png" alt="" />
+      <img src="assets/sprites/black-sakura-walk.png" alt="" />
+      <img src="assets/sprites/orange-walk.png" alt="" />
+      <img src="assets/sprites/orange-honey-walk.png" alt="" />
+      <img src="assets/sprites/cow-walk.png" alt="" />
+      <img src="assets/sprites/cow-slate-walk.png" alt="" />
+      <img src="assets/sprites/sheet-walk-clean.png" alt="" />
+      <img src="assets/sprites/sheet-walk-bones.png" alt="" />
+      <img src="assets/sprites/sheet-strip-8f.png" alt="" />
+      <img src="assets/sprites/cow-idle.png" alt="" />
+      <img src="assets/sprites/cow-meow.png" alt="" />
+    </div>
+
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="30"
+      data-width="1920"
+      data-height="1080"
+    >
+      <!-- Continuous Tactile Desktop Ground (untimed base layer so Studio tracks stay clean) -->
+      <div id="stage-bg" aria-hidden="true" data-layout-ignore>
+        <div class="ambient-glow-a" id="bg-glow-a" data-layout-ignore></div>
+        <div class="ambient-glow-b" id="bg-glow-b" data-layout-ignore></div>
+      </div>
+
+      <!-- 5 Scene Wrappers (seam-stamp targets #wrap-sN so .clip visibility stays framework-owned!) -->
+      <div id="wrap-s1" class="scene-wrap">
+        <div
+          id="el-s1"
+          class="clip"
+          data-composition-id="s1-hook"
+          data-composition-src="compositions/s1-hook.html"
+          data-start="0"
+          data-duration="5.6"
+          data-track-index="1"
+          data-width="1920"
+          data-height="1080"
+        ></div>
+      </div>
+
+      <div id="wrap-s2" class="scene-wrap">
+        <div
+          id="el-s2"
+          class="clip"
+          data-composition-id="s2-reactions"
+          data-composition-src="compositions/s2-reactions.html"
+          data-start="5.6"
+          data-duration="6.6"
+          data-track-index="2"
+          data-width="1920"
+          data-height="1080"
+        ></div>
+      </div>
+
+      <div id="wrap-s3" class="scene-wrap">
+        <div
+          id="el-s3"
+          class="clip"
+          data-composition-id="s3-species"
+          data-composition-src="compositions/s3-species.html"
+          data-start="12.2"
+          data-duration="6.2"
+          data-track-index="1"
+          data-width="1920"
+          data-height="1080"
+        ></div>
+      </div>
+
+      <div id="wrap-s4" class="scene-wrap">
+        <div
+          id="el-s4"
+          class="clip"
+          data-composition-id="s4-rust"
+          data-composition-src="compositions/s4-rust.html"
+          data-start="18.4"
+          data-duration="6.0"
+          data-track-index="2"
+          data-width="1920"
+          data-height="1080"
+        ></div>
+      </div>
+
+      <div id="wrap-s5" class="scene-wrap">
+        <div
+          id="el-s5"
+          class="clip"
+          data-composition-id="s5-finale"
+          data-composition-src="compositions/s5-finale.html"
+          data-start="24.4"
+          data-duration="5.6"
+          data-track-index="1"
+          data-width="1920"
+          data-height="1080"
+        ></div>
+      </div>
+
+      <!-- Master Audio Bed + Explicit-Duration Offline Rust `paw-audio/src/dsp.rs` SFX Tracks -->
+      <audio id="bgm" src="assets/audio/bgm-tactile.wav" data-start="0" data-duration="30" data-track-index="10" data-volume="0.52"></audio>
+
+      <!-- Scene 1 SFX -->
+      <audio id="sfx-s1-click" src="assets/audio/sfx-paw-left.wav" data-start="1.85" data-duration="0.1" data-track-index="11" data-volume="0.9"></audio>
+      <audio id="sfx-s1-meow" src="assets/audio/sfx-meow-black.wav" data-start="1.92" data-duration="0.5" data-track-index="12" data-volume="0.95"></audio>
+
+      <!-- Scene 2 SFX -->
+      <audio id="sfx-s2-paw" src="assets/audio/sfx-paw-left.wav" data-start="6.55" data-duration="0.1" data-track-index="11" data-volume="0.92"></audio>
+      <audio id="sfx-s2-roll" src="assets/audio/sfx-roll.wav" data-start="7.85" data-duration="0.35" data-track-index="12" data-volume="0.92"></audio>
+      <audio id="sfx-s2-yarn" src="assets/audio/sfx-yarn.wav" data-start="9.15" data-duration="0.2" data-track-index="11" data-volume="0.92"></audio>
+      <audio id="sfx-s2-both" src="assets/audio/sfx-paw-both.wav" data-start="9.35" data-duration="0.14" data-track-index="12" data-volume="0.9"></audio>
+      <audio id="sfx-s2-purr" src="assets/audio/sfx-purr.wav" data-start="10.4" data-duration="1.3" data-track-index="11" data-volume="0.95"></audio>
+
+      <!-- Scene 3 SFX (3 pitched meows: Black 1.06x -> Orange 0.91x -> Cow 1.17x) -->
+      <audio id="sfx-s3-tap1" src="assets/audio/sfx-paw-left.wav" data-start="13.55" data-duration="0.1" data-track-index="11" data-volume="0.82"></audio>
+      <audio id="sfx-s3-meow1" src="assets/audio/sfx-meow-black.wav" data-start="13.62" data-duration="0.5" data-track-index="12" data-volume="0.88"></audio>
+      <audio id="sfx-s3-tap2" src="assets/audio/sfx-paw-left.wav" data-start="14.95" data-duration="0.1" data-track-index="11" data-volume="0.82"></audio>
+      <audio id="sfx-s3-meow2" src="assets/audio/sfx-meow-orange.wav" data-start="15.02" data-duration="0.5" data-track-index="12" data-volume="0.88"></audio>
+      <audio id="sfx-s3-tap3" src="assets/audio/sfx-paw-left.wav" data-start="16.35" data-duration="0.1" data-track-index="11" data-volume="0.82"></audio>
+      <audio id="sfx-s3-meow3" src="assets/audio/sfx-meow-cow.wav" data-start="16.42" data-duration="0.5" data-track-index="12" data-volume="0.88"></audio>
+
+      <!-- Scene 4 SFX -->
+      <audio id="sfx-s4-tap" src="assets/audio/sfx-paw-left.wav" data-start="19.85" data-duration="0.1" data-track-index="11" data-volume="0.88"></audio>
+      <audio id="sfx-s4-hit" src="assets/audio/sfx-paw-both.wav" data-start="21.05" data-duration="0.14" data-track-index="12" data-volume="0.9"></audio>
+
+      <!-- Scene 5 Finale SFX -->
+      <audio id="sfx-s5-tap" src="assets/audio/sfx-paw-left.wav" data-start="26.1" data-duration="0.1" data-track-index="11" data-volume="0.9"></audio>
+      <audio id="sfx-s5-meow" src="assets/audio/sfx-meow-cow.wav" data-start="26.18" data-duration="0.5" data-track-index="12" data-volume="0.95"></audio>
+      <audio id="sfx-s5-purr" src="assets/audio/sfx-purr.wav" data-start="26.85" data-duration="1.3" data-track-index="11" data-volume="0.85"></audio>
+    </div>
+
+    <script>
+      const tl = gsap.timeline({ paused: true });
+
+      // Subtle background glow travel across the 30s film
+      tl.fromTo("#bg-glow-a", { x: 0, y: 0 }, { x: -240, y: 120, duration: 30, ease: "none" }, 0);
+      tl.fromTo("#bg-glow-b", { x: 0, y: 0 }, { x: 220, y: -90, duration: 30, ease: "none" }, 0);
+
+      // <seams:auto> — generated by seam-stamp.mjs from ledger.json; do not hand-edit.
+      // Regenerate: node <motion-doctrine>/scripts/seam-stamp.mjs --ledger ledger.json --write index.html
+      gsap.set("#wrap-s1", { autoAlpha: 1, xPercent: 0, yPercent: 0, scale: 1, filter: "blur(0px)", transformOrigin: "50% 50%" });
+      gsap.set(["#wrap-s2","#wrap-s3","#wrap-s4"], { autoAlpha: 0, xPercent: 0, yPercent: 0, scale: 1, filter: "blur(0px)", transformOrigin: "50% 50%" });
+      gsap.set("#wrap-s5", { autoAlpha: 0, scale: 1.25, filter: "blur(18px)", xPercent: 0, yPercent: 0, transformOrigin: "50% 50%" });
+      
+      // SEAM — s1-hook→s2-reactions : cut-the-curve LEFT (cut @5.6)
+      tl.to("#wrap-s1", { xPercent: -12, autoAlpha: 0, duration: 0.34, ease: "power3.in" }, 5.26);
+      tl.set("#wrap-s1", { autoAlpha: 0 }, 5.6);
+      tl.fromTo("#wrap-s2", { xPercent: 10, autoAlpha: 0.35 }, { xPercent: 0, autoAlpha: 1, duration: 0.42, ease: "power4.out", immediateRender: false }, 5.6);
+      
+      // SEAM — s2-reactions→s3-species : cut-the-curve LEFT (cut @12.2)
+      tl.to("#wrap-s2", { xPercent: -12, autoAlpha: 0, duration: 0.34, ease: "power3.in" }, 11.86);
+      tl.set("#wrap-s2", { autoAlpha: 0 }, 12.2);
+      tl.fromTo("#wrap-s3", { xPercent: 10, autoAlpha: 0.35 }, { xPercent: 0, autoAlpha: 1, duration: 0.42, ease: "power4.out", immediateRender: false }, 12.2);
+      
+      // SEAM — s3-species→s4-rust : cut-the-curve LEFT (cut @18.4)
+      tl.to("#wrap-s3", { xPercent: -12, autoAlpha: 0, duration: 0.34, ease: "power3.in" }, 18.06);
+      tl.set("#wrap-s3", { autoAlpha: 0 }, 18.4);
+      tl.fromTo("#wrap-s4", { xPercent: 10, autoAlpha: 0.35 }, { xPercent: 0, autoAlpha: 1, duration: 0.42, ease: "power4.out", immediateRender: false }, 18.4);
+      
+      // SEAM — s4-rust→s5-finale : inverse zoom-through (cut @24.4)
+      tl.to("#wrap-s4", { scale: 0.8, filter: "blur(18px)", duration: 0.21, ease: "power3.in" }, 24.19);
+      tl.to("#wrap-s4", { autoAlpha: 0, duration: 0.21, ease: "none" }, 24.19);
+      tl.set("#wrap-s4", { autoAlpha: 0 }, 24.4);
+      tl.fromTo("#wrap-s5", { autoAlpha: 0.15, scale: 1.25, filter: "blur(18px)" }, { autoAlpha: 1, scale: 1.0, filter: "blur(0px)", duration: 0.5, ease: "expo.out", immediateRender: false }, 24.4);
+      
+      // </seams:auto>
+
+      window.__timelines["main"] = tl;
+    </script>
+  </body>
+</html>
